@@ -1,5 +1,7 @@
                     <?php
-                    $rackDevices = array_values(array_filter($devices, static fn(array $d): bool => $d['rack'] === $rack));
+                    $rackDevices = array_values(array_filter($devices,
+                        static fn(array $d): bool => $d['rack'] === $rack));
+                    $rackReturnUrl = 'index.php' . ($filter === 'issues' ? '?filter=issues' : '') . '#rack-' . $rack;
                     $rackStatuses = array_column($rackDevices, 'status');
                     $rackStatus = in_array('critical', $rackStatuses, true) ? 'critical' : (in_array('warning', $rackStatuses, true) ? 'warning' : (in_array('unknown', $rackStatuses, true) ? 'unknown' : 'checked'));
                     $rackSlots = [];
@@ -55,6 +57,24 @@
                                         </div>
                             </details>
                         <?php endif; ?>
+                        <?php if (isAdmin()): ?>
+                            <section class="scan-queue-panel" data-scan-rack="<?= $rack ?>"
+                                aria-label="Scan-Warteschlange Rack <?= $rack ?>" aria-live="off" hidden>
+                                <div class="scan-queue-heading">
+                                    <strong class="scan-queue-title">Scan-Warteschlange</strong>
+                                    <span class="scan-queue-state">Lädt …</span>
+                                    <button type="button" class="scan-cancel-button" hidden>Abbrechen</button>
+                                </div>
+                                <div class="scan-progress-track" role="progressbar" aria-label="Bearbeitete Geräte"
+                                    aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                                    <div class="scan-progress-fill"></div>
+                                </div>
+                                <p class="scan-queue-summary"></p>
+                                <p class="scan-queue-worker-warning" hidden></p>
+                                <p class="scan-cancel-feedback" role="status" hidden></p>
+                                <p class="scan-rack-explanation">Neu erreichbare Geräte erscheinen sofort im Rack, zunächst mit vorläufigem Namen und HE. Über ↻ kannst du auch nur ein Gerät zur Prüfung einreihen. Anmeldung und CLI-Prüfung laufen danach weiter.</p>
+                            </section>
+                        <?php endif; ?>
                         <?php if (is_array($checkNotice) && (int) $checkNotice['rack'] === $rack): ?>
                             <div class="rack-check-notice notice <?= $checkNotice['success'] ? 'success' : 'error' ?>" role="status">
                                 <form class="rack-dismiss-form" method="post" action="index.php#rack-<?= $rack ?>">
@@ -74,7 +94,7 @@
                                 <?php if (!empty($checkNotice['registered'])): ?>
                                     <p>Neu im Rack registriert (<?= (int) $checkNotice['registered_count'] ?>):
                                         <?php foreach ($checkNotice['registered'] as $newDevice): ?>
-                                            <a href="device.php?id=<?= (int) $newDevice['id'] ?>"><?= h($newDevice['ip']) ?></a>
+                                            <a href="<?= h(deviceLink((int) $newDevice['id'], $rackReturnUrl)) ?>"><?= h($newDevice['ip']) ?></a>
                                             (<?= h($newDevice['position']) ?>)
                                         <?php endforeach; ?>
                                         <?= $checkNotice['registered_count'] > count($checkNotice['registered']) ? ' …' : '' ?>
@@ -92,14 +112,22 @@
                                     $d = $rackSlots[$unit];
                                     $isRouter = strtolower($d['device_type']) === 'router';
                                     $isExcluded = (int) ($d['check_excluded'] ?? 0) === 1; ?>
-                                    <div class="device <?= h($d['status']) ?> <?= $isRouter ? 'router' : '' ?> <?= trim((string) $d['notes']) !== '' ? 'has-note' : '' ?> <?= $isExcluded ? 'check-excluded' : '' ?>">
-                                        <a class="device-row-link" href="device.php?id=<?= (int) $d['id'] ?>"
+                                    <div data-scan-ip="<?= h($d['management_ip']) ?>" class="device <?= h($d['status']) ?> <?= $isRouter ? 'router' : '' ?> <?= trim((string) $d['notes']) !== '' ? 'has-note' : '' ?> <?= $isExcluded ? 'check-excluded' : '' ?>">
+                                        <a class="device-row-link" href="<?= h(deviceLink((int) $d['id'], $rackReturnUrl)) ?>"
                                             aria-label="<?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?>, <?= h(statusLabel($d['status'])) ?>, Details öffnen"></a>
                                         <span class="unit"><?= str_pad((string) $unit, 2, '0', STR_PAD_LEFT) ?></span>
                                         <span class="device-name"><?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?></span>
                                         <?php rackLockControl($d, $rack); ?>
-                                        <?php if (trim((string) $d['notes']) !== ''): ?>
-                                            <a class="note-marker" href="device.php?id=<?= (int) $d['id'] ?>" title="Notiz vorhanden">N</a>
+                                        <?php if (isAdmin()): ?>
+                                            <form class="device-queue-form" method="post" action="index.php#rack-<?= $rack ?>">
+                                                <input type="hidden" name="csrf" value="<?= h(csrf()) ?>">
+                                                <input type="hidden" name="rack" value="<?= $rack ?>">
+                                                <input type="hidden" name="mode" value="check_device">
+                                                <input type="hidden" name="device_id" value="<?= (int) $d['id'] ?>">
+                                                <button class="device-queue-button" type="submit" <?= $isExcluded ? 'disabled' : '' ?>
+                                                    title="<?= $isExcluded ? 'Gerät ist von Prüfungen ausgeschlossen' : 'Einzelgerät zur Prüf-Queue hinzufügen' ?>"
+                                                    aria-label="<?= h($d['hostname'] ?: $d['management_ip']) ?> zur Prüf-Queue hinzufügen">↻</button>
+                                            </form>
                                         <?php endif; ?>
                                         <span class="ports" aria-hidden="true"><?php for ($p = 0; $p < ($isRouter ? 4 : 16); ++$p): ?><i class="port"></i><?php endfor; ?></span>
                                     </div>
@@ -110,9 +138,20 @@
                             <div class="rack-footer">
                                 <div class="unpositioned-devices"><b>Ohne HE zugeordnet:</b>
                                     <?php foreach ($rackUnpositioned as $unpositioned): ?>
-                                        <div class="unpositioned-device">
-                                            <a href="<?= 'device.php?id=' . (int) $unpositioned['id'] ?>"><?= h($unpositioned['hostname'] ?: $unpositioned['management_ip']) ?></a>
+                                        <div class="unpositioned-device <?= (int) ($unpositioned['check_excluded'] ?? 0) === 1 ? 'check-excluded' : '' ?>" data-scan-ip="<?= h($unpositioned['management_ip']) ?>">
+                                            <a href="<?= h(deviceLink((int) $unpositioned['id'], $rackReturnUrl)) ?>"><?= h($unpositioned['hostname'] ?: $unpositioned['management_ip']) ?></a>
                                             <?php rackLockControl($unpositioned, $rack); ?>
+                                            <?php if (isAdmin()): ?>
+                                                <form class="device-queue-form" method="post" action="index.php#rack-<?= $rack ?>">
+                                                    <input type="hidden" name="csrf" value="<?= h(csrf()) ?>">
+                                                    <input type="hidden" name="rack" value="<?= $rack ?>">
+                                                    <input type="hidden" name="mode" value="check_device">
+                                                    <input type="hidden" name="device_id" value="<?= (int) $unpositioned['id'] ?>">
+                                                    <button class="device-queue-button" type="submit"
+                                                        <?= (int) ($unpositioned['check_excluded'] ?? 0) === 1 ? 'disabled' : '' ?>
+                                                        title="Gerät zur Prüf-Queue hinzufügen" aria-label="<?= h($unpositioned['hostname'] ?: $unpositioned['management_ip']) ?> zur Prüf-Queue hinzufügen">↻</button>
+                                                </form>
+                                            <?php endif; ?>
                                         </div>
                                     <?php endforeach; ?>
                                 </div>

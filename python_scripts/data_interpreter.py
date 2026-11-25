@@ -157,7 +157,7 @@ def _rule_issues(command: str, rule: _CheckRule, output: str) -> list[dict[str, 
 
 # CLI-Fehlerbehandlung gilt für alle registrierten Befehle.
 _UNSUPPORTED = re.compile(
-    r"(?im)^\s*(?:%\s*)?(?:invalid input detected|incomplete command|"
+    r"(?im)^\s*(?:(?:%|Error\s*:)\s*)?(?:invalid input detected|incomplete command|"
     r"ambiguous command|unknown command|unrecognized command|"
     r"unsupported command|command not supported|this command is not supported|"
     r"not supported on this platform|command not found|syntax error|invalid command)\b"
@@ -171,6 +171,11 @@ _COMMAND_ERROR = re.compile(
     r"command\s+execution\s+failed\b|failed\s+to\s+execute\b|"
     r"unable\s+to\s+execute\b)"
 )
+
+def command_unsupported(output: str) -> bool:
+    """Ob diese CLI-Antwort den Befehl explizit als unbekannt meldet."""
+    return bool(_UNSUPPORTED.search(output))
+
 
 # Gemeinsam genutzte Regexe.
 _BAD_STATE = re.compile(
@@ -267,6 +272,43 @@ def check_hardware_logs(output: str) -> list[str]:
             fault_words.search(line) and not _NEGATED_FAULT.search(line)
         ):
             findings.append(_short(line))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Hardwarezustand: IOS, IOS XE und NX-OS nutzen unterschiedliche Varianten.
+# Die meisten Modelle kennen `show environment`; bei anderen wird nur
+# `show environment all` unterstützt. Nicht vorhandene Steckplätze sind
+# kein Nachweis für einen Defekt (sonst z.B. falsche PSU-Meldungen).
+# ---------------------------------------------------------------------------
+_ENV_COMPONENT = re.compile(
+    r"\b(?:fan(?:s|tray|\d+)?|lüfter|power\s*supply|psu|ps\d+|"
+    r"temperature|temp(?:erature)?|thermal|sensor|netzteil)\b", re.I
+)
+_ENV_FAULT = re.compile(
+    r"\b(?:fail(?:ed|ure)?|fault(?:y)?|critical|overheat(?:ing)?|"
+    r"overtemperature|shutdown|not\s+operational|unhealthy|"
+    r"bad|over\s*temp(?:erature)?)\b", re.I
+)
+_ENV_NOT_INSTALLED = re.compile(
+    r"\b(?:not\s+present|not\s+installed|unpopulated|empty\s+slot|"
+    r"absent|not\s+applicable|n/?a)\b", re.I
+)
+
+
+@command_check("show environment", "Hardwarezustand auffällig", code="environment_health")
+@command_check("show environment all", "Hardwarezustand auffällig", code="environment_health")
+def check_environment_health(output: str) -> list[Finding]:
+    """Nur eindeutige aktive Lüfter-, Netzteil- und Temperaturmeldungen."""
+    findings: list[Finding] = []
+    for line in output.splitlines():
+        if (_ENV_COMPONENT.search(line) and _ENV_FAULT.search(line)
+                and not _ENV_NOT_INSTALLED.search(line)
+                and not _NEGATED_FAULT.search(line)):
+            detail = _short(line, 320)
+            # Eine einzelne Sensortabelle darf mehrere unabhängige Defekte
+            # melden. Die konkrete Zeile liefert eine stabile Identität.
+            findings.append(Finding(detail, key=detail.casefold()))
     return findings
 
 
@@ -405,9 +447,12 @@ class DataInterpreter:
             if not isinstance(raw_command, str):
                 continue
             command = _command_name(raw_command)
-            checks = _CHECKS.get(command)
-            if not checks:
+            # Nicht jeder Cisco-Show-Befehl hat eine eigene Gesundheitsregel.
+            # Solche Befehle trotzdem auf CLI-Fehler prüfen und bei gültiger
+            # Ausgabe als erfolgreich ausgeführt kennzeichnen.
+            if not re.match(r"^show\s+[\w-]+", command):
                 continue
+            checks = _CHECKS.get(command, ())
 
             if not isinstance(raw_output, str):
                 issues.append(self._issue("invalid_output", command,
@@ -415,19 +460,19 @@ class DataInterpreter:
                 continue
             output = raw_output.replace("\r\n", "\n").replace("\r", "\n").strip()
             if not output:
-                skipped.append(f"{command} (keine Ausgabe)")
+                skipped.append(command)
                 continue
             match = _UNSUPPORTED.search(output)
             if match:
                 line = output[match.start():].splitlines()[0]
-                issues.append(self._issue("unsupported_command", command,
-                    "CLI-Befehl wird nicht unterstützt", _short(line, 600)))
-                # Dieser Befehl wurde nicht vollständig geprüft: Bestehende
-                # Hardwarefehler bleiben deshalb weiterhin offen.
+                # Andere Cisco-Modelle haben andere CLI-Syntax. Ein fehlender
+                # Befehl ist kein Hardwaredefekt. Ohne gültige Auswertung darf
+                # aber kein früherer Hardwarefehler dieses Befehls schließen.
+                skipped.append(command)
                 continue
             if _ACCESS_DENIED.search(output):
                 issues.append(self._issue("access_denied", command,
-                    "Fehlende Berechtigung zur Ausführung", _short(output, 600)))
+                    "Für die Diagnose fehlen CLI-Berechtigungen", _short(output, 600)))
                 continue
             if command != "show logging profile hardware-diagnostics":
                 match = _COMMAND_ERROR.search(output)
@@ -465,7 +510,16 @@ class DataInterpreter:
         if not issues and not evaluated:
             suffix = " (Befehle ohne Ausgabe)" if skipped else ""
             issues.append(self._system_issue("no_diagnostic_output",
-                "Keine auswertbaren Cisco-Diagnoseausgaben", suffix.strip()))
+                "Gerät nicht ausreichend prüfbar",
+                "Kein unterstützter Diagnosebefehl lieferte eine auswertbare Antwort."))
+        # Ohne funktionierendes `show version` kann die grundlegende
+        # Software-/Bootdiagnose nicht bestätigt werden. Keine Behauptung
+        # über einen Defekt, aber auch kein grünes Bereit-Label.
+        if "show version" in { _command_name(command) for command in self.data } and "show version" not in evaluated:
+            if not any(issue["code"] == "basic_check_missing" for issue in issues):
+                issues.append(self._system_issue("basic_check_missing",
+                    "Grundprüfung nicht abgeschlossen",
+                    "show version lieferte keine auswertbare Antwort; Softwarezustand unbestätigt."))
         return self._result(evaluated, skipped, issues)
 
     @staticmethod
@@ -488,4 +542,5 @@ class DataInterpreter:
         if skipped:
             summary += "; nicht ausgewertet: " + ", ".join(skipped)
         return {"status": "error" if issues else "ok", "output": summary[:cls.MAX_MESSAGE_LENGTH],
-                "issues": issues, "evaluated_commands": evaluated}
+                "issues": issues, "evaluated_commands": evaluated,
+                "skipped_commands": skipped}

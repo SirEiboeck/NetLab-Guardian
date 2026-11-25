@@ -14,14 +14,7 @@ final class IncidentMailDeviceCheck
     /** @return array{total:int,attempted:int,excluded:int,invalid_ip:int,statuses:array<string,int>,checked_at:string} */
     public static function run(DBInternalAPI $db, DateTimeImmutable $now, bool $waitForLock = false): array
     {
-        $lock = fopen(ProjectPaths::rackLock(), 'c');
-        if ($lock === false) {
-            throw new RuntimeException('Die Rack-Check-Sperrdatei kann nicht geöffnet werden (storage/-Rechte prüfen).');
-        }
-        if (!flock($lock, $waitForLock ? LOCK_EX : (LOCK_EX | LOCK_NB))) {
-            fclose($lock);
-            throw new RuntimeException('Es läuft bereits ein Gerätecheck. Kein Versand mit möglicherweise veralteten Incidents.');
-        }
+        $lock = RackCheckLock::acquire($waitForLock);
 
         try {
             // Unter derselben Sperre frisch einlesen: kein veralteter Gerätestand
@@ -75,7 +68,7 @@ final class IncidentMailDeviceCheck
             // Der Rack-Wert wird in saveRackCheckResults nur für neu gefundene
             // Scan-Geräte benötigt; bei scanOnlyIps=[] wird keines angelegt.
             $results = runRackPlans($defaults, $plans, $retries, 900);
-            [$counts] = saveRackCheckResults($db, $devices, $plans, $retries, $results, 1, []);
+            [$counts] = saveRackCheckResults($db, $devices, $plans, $retries, $results, 1, [], $defaults['enable_secrets'] ?? []);
             $summary['statuses'] = $counts;
             $summary['checked_at'] = (new DateTimeImmutable('now', $now->getTimezone()))->format('d.m.Y H:i T');
             return $summary;

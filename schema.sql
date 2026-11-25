@@ -41,6 +41,11 @@ CREATE TABLE credential (
     pwd TEXT NOT NULL
 );
 
+CREATE TABLE enable_secret (
+    id INTEGER PRIMARY KEY,
+    secret TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE device_credential (
     device_id INTEGER NOT NULL,
     credential_id INTEGER NOT NULL,
@@ -69,6 +74,7 @@ CREATE INDEX idx_issue_device_id ON issue(device_id);
 CREATE INDEX idx_issue_open ON issue(resolved_at);
 CREATE INDEX idx_device_credential_credential_id ON device_credential(credential_id);
 CREATE INDEX idx_device_rack ON device(rack_position);
+CREATE INDEX idx_device_management_ip ON device(management_ip);
 
 CREATE UNIQUE INDEX idx_issue_open_source_key ON issue(device_id, source_key)
     WHERE source_key IS NOT NULL AND resolved_at IS NULL;

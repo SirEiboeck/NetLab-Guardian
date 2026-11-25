@@ -49,7 +49,7 @@ function rackCheckOutcome(mixed $response, array $passwords): array
         $title = $status === 'unreachable' ? 'Gerät nicht erreichbar' : 'Anmeldung fehlgeschlagen';
         $detail = $status === 'unreachable'
             ? 'Das Gerät war beim Netzwerkcheck nicht erreichbar.'
-            : 'Die Anmeldung mit den verwendeten Zugangsdaten ist fehlgeschlagen.';
+            : 'Benutzername oder Passwort wurde abgelehnt. Bitte die Zugangsdaten prüfen.';
         return [
             'status' => $status,
             'issues' => [$issue('_transport', $status, $title, $detail)],
@@ -79,6 +79,20 @@ function rackCheckOutcome(mixed $response, array $passwords): array
             $normalized = strtolower(implode(' ', preg_split('/\s+/', trim($command))));
             $evaluated[$normalized] = true;
         }
+        // Nur ausgewertete Befehle dürfen frühere Hardwaremeldungen schließen.
+        // Nicht vorhandene CLI-Befehle dürfen dagegen eigene alte
+        // Unsupported-Command-Incidents beheben, nie Hardware-Issues.
+        $rawSkipped = $response['skipped_commands'] ?? [];
+        if (!is_array($rawSkipped) || !array_is_list($rawSkipped) || count($rawSkipped) > 100) {
+            return $invalid('invalid_issues', 'Ungültige übersprungene Befehle.');
+        }
+        $skipped = [];
+        foreach ($rawSkipped as $command) {
+            if (!is_string($command) || trim($command) === '' || strlen($command) > 256) {
+                return $invalid('invalid_issues', 'Ungültiger übersprungener Befehl.');
+            }
+            $skipped[strtolower(implode(' ', preg_split('/\s+/', trim($command))))] = true;
+        }
         $issues = [];
         foreach ($rawIssues as $row) {
             if (!is_array($row) || !isset($row['code'], $row['command'], $row['message']) ||
@@ -103,6 +117,7 @@ function rackCheckOutcome(mixed $response, array $passwords): array
             'status' => $status,
             'issues' => $issues,
             'evaluated' => array_keys($evaluated),
+            'skipped' => array_keys($skipped),
             'structured' => true,
             'valid_response' => true,
         ];
@@ -219,10 +234,67 @@ function rackSaveDiscoveredMetadata(DBInternalAPI $db, int $id, array $device, m
 }
 
 /**
+ * Bereits nach bestätigtem TCP-Handshake eine IP sichtbar machen.
+ * NICHT als erfolgreich authentifiziert markieren: die Netzadresse ist
+ * vorläufig erkannt, Gerätetyp und HE müssen gegebenenfalls geprüft werden.
+ * Die kurze Dateisperre schützt die HE-Zuteilung bei parallelen Kindprozessen.
+ * @return bool true wenn ein neuer Inventareintrag entstanden ist
+ */
+function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
+{
+    // Benutzerdefinierte discover.ranges dürfen von 10.78.<rack>.0/24
+    // abweichen. Entscheidend ist die validierte IPv4-Zieladresse und
+    // das gewählte Rack, nicht das zufällige Adressschema des Testlabors.
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
+        $rack < 1 || $rack > 3) {
+        throw new InvalidArgumentException('Ungültige IPv4-Adresse oder Rack für vorläufige Registrierung.');
+    }
+    $path = ProjectPaths::storage() . '/scan_registration.lock';
+    $lock = @fopen($path, 'c');
+    if (!is_resource($lock)) {
+        throw new RuntimeException('Inventarsperre kann nicht geöffnet werden.');
+    }
+    try {
+        if (!flock($lock, LOCK_EX)) {
+            throw new RuntimeException('Inventarsperre konnte nicht gesetzt werden.');
+        }
+        $devices = $db->all('device', ['removed_at' => null], 10000);
+        $occupied = [];
+        foreach ($devices as $device) {
+            if (trim((string) $device['management_ip']) === $ip) return false;
+            [$deviceRack, $unit] = rackScanPosition($device['rack_position'] ?? null);
+            if ($deviceRack === $rack && $unit !== null) $occupied[$unit] = true;
+        }
+        $unit = null;
+        for ($candidate = 1; $candidate <= 30; ++$candidate) {
+            if (!isset($occupied[$candidate])) {
+                $unit = $candidate;
+                break;
+            }
+        }
+        $position = $unit === null ? "Rack $rack / Ohne HE" : "Rack $rack / HE $unit";
+        $db->insert('device', [
+            'hostname' => 'Scan-' . str_replace('.', '-', $ip),
+            'device_type' => 'Unbekannt',
+            'management_ip' => $ip,
+            'rack_position' => $position,
+            'notes' => 'IP-Scan: TCP-Port erreichbar. Anmeldung/CLI noch nicht bestätigt; '
+                . 'Gerätetyp und ' . ($unit === null ? 'HE' : 'vorläufige HE') . ' bitte prüfen.',
+        ]);
+        return true;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+/**
  * Speichert Check-Fehler der vorhandenen Geräte und legt durch den IP-Scan
  * neu erkannte Geräte automatisch im ausgewählten Rack an. Eine IP wird nur
  * nach einer tatsächlichen Antwort des Python-Checks übernommen (ok,
  * authentication_failed oder error), niemals bei unreachable/fehlender Antwort.
+ * Der persistente Scan-Worker registriert bereits vorläufig direkt nach
+ * positivem TCP-Handshake via rackRegisterReachableIp().
  * Bereits inventarisierte IPs werden weder verschoben noch doppelt angelegt.
  * Die HE ist mangels physischer Erkennung zunächst eine vorläufige Zuordnung.
  */
@@ -233,7 +305,8 @@ function saveRackCheckResults(
     array $retries,
     array $results,
     int $rack,
-    array $scanOnlyIps
+    array $scanOnlyIps,
+    array $enableSecrets = []
 ): array {
     $devicesByIp = [];
     $occupiedUnits = [];
@@ -249,15 +322,23 @@ function saveRackCheckResults(
     }
 
     $passwords = [];
+    // Eigenständige Enable-Secret-Tabelle bei jeder Incident-Ausgabe maskieren.
+    foreach ($enableSecrets as $secret) {
+        if (is_string($secret) && $secret !== '') $passwords[$secret] = $secret;
+    }
     foreach ($plans as $plan) {
-        foreach ($plan['credentials'] as $password) {
-            $passwords[$password] = $password;
+        foreach ($plan['credentials'] as $entry) {
+            foreach (is_array($entry) ? [$entry['password'], $entry['enable_secret'] ?? ''] : [$entry] as $password) {
+                if ($password !== '') $passwords[$password] = $password;
+            }
         }
     }
     foreach ($retries as $options) {
         foreach ($options as $plan) {
-            foreach ($plan['credentials'] as $password) {
-                $passwords[$password] = $password;
+            foreach ($plan['credentials'] as $entry) {
+                foreach (is_array($entry) ? [$entry['password'], $entry['enable_secret'] ?? ''] : [$entry] as $password) {
+                    if ($password !== '') $passwords[$password] = $password;
+                }
             }
         }
     }
@@ -289,6 +370,13 @@ function saveRackCheckResults(
                 $rawStatus = $rawStatus[0] ?? null;
             }
             if (!in_array($rawStatus, ['ok', 'authentication_failed', 'error'], true)) {
+                continue;
+            }
+            // Ein Transportfehler oder ein ungeprüfter übernommener Telnet-Prompt
+            // ist kein Beleg für ein neu gefundenes Gerät. Auth-Fehler bedeuten
+            // dagegen: Port/Anmeldedialog waren erreichbar, Passwort abgelehnt.
+            if ($rawStatus !== 'authentication_failed' &&
+                ($results[$ip]['cli_accessible'] ?? $results[$ip]['authenticated'] ?? false) !== true) {
                 continue;
             }
 

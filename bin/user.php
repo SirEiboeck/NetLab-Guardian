@@ -20,25 +20,50 @@ if (function_exists('stream_isatty') && !stream_isatty(STDIN)) {
     exit(1);
 }
 
-echo "Neues Passwort für {$username} ({$role}): ";
-$hideInput = DIRECTORY_SEPARATOR === '/' && function_exists('shell_exec')
-    && function_exists('stream_isatty') && stream_isatty(STDIN);
-if ($hideInput) {
-    @shell_exec('stty -echo 2>/dev/null');
-}
-try {
-    $password = fgets(STDIN);
-} finally {
+// Beide Eingaben werden versteckt erfasst; bei einem Fehler wird noch nichts gespeichert.
+function readPasswordFromTerminal(string $prompt): string|false
+{
+    echo $prompt;
+    $hideInput = DIRECTORY_SEPARATOR === '/' && function_exists('shell_exec')
+        && function_exists('stream_isatty') && stream_isatty(STDIN);
     if ($hideInput) {
-        @shell_exec('stty echo 2>/dev/null');
+        @shell_exec('stty -echo 2>/dev/null');
     }
-    echo "\n";
+    try {
+        $value = fgets(STDIN);
+    } finally {
+        if ($hideInput) {
+            @shell_exec('stty echo 2>/dev/null');
+        }
+        echo "\n";
+    }
+    return $value === false ? false : rtrim($value, "\r\n");
 }
-if ($password === false || strlen(rtrim($password, "\r\n")) < 8) {
-    fwrite(STDERR, "Passwort muss mindestens 8 Zeichen haben.\n");
-    exit(1);
+
+while (true) {
+    $password = readPasswordFromTerminal("Neues Passwort für {$username} ({$role}): ");
+    if ($password === false) {
+        fwrite(STDERR, "Passwort-Eingabe abgebrochen.\n");
+        exit(1);
+    }
+    if (strlen($password) < 8) {
+        fwrite(STDERR, "Passwort muss mindestens 8 Zeichen haben. Bitte erneut eingeben.\n");
+        continue;
+    }
+    $confirmation = readPasswordFromTerminal('Passwort wiederholen: ');
+    if ($confirmation === false) {
+        fwrite(STDERR, "Passwort-Bestätigung abgebrochen.\n");
+        exit(1);
+    }
+    if (!hash_equals($password, $confirmation)) {
+        fwrite(STDERR, "Passwörter stimmen nicht überein. Bitte beide erneut eingeben.\n");
+        $password = '';
+        $confirmation = '';
+        continue;
+    }
+    $confirmation = '';
+    break;
 }
-$password = rtrim($password, "\r\n");
 try {
     $db = new DBInternalAPI();
     $db->setSiteUser($username, password_hash($password, PASSWORD_DEFAULT), $role);

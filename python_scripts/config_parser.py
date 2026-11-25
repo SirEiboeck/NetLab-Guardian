@@ -6,10 +6,9 @@ class Config:
         self.data = data
         self.defaults = data["defaults"]
 
-        self.credentials = {
-            credential["username"]: credential
-            for credential in data["credentials"]
-        }
+        # Listen statt Username-Map: mehrere Passwörter für denselben Benutzer
+        # (und bewusst leere Benutzernamen) dürfen nicht verloren gehen.
+        self.credentials = list(data["credentials"])
 
     @property
     def devices(self):
@@ -22,9 +21,9 @@ class Config:
         credential_names = config.get("credentials")
 
         credentials = (
-            [self.credentials[name] for name in credential_names]
+            [entry for entry in self.credentials if entry["username"] in credential_names]
             if credential_names
-            else list(self.credentials.values())
+            else list(self.credentials)
         )
 
         return {
@@ -42,6 +41,8 @@ class Config:
                 self.defaults["commands"],
             ),
             "credentials": credentials,
+            # Separater, batchübergreifender Pool für den Cisco-Enable-Modus.
+            "enable_secrets": list(self.defaults.get("enable_secrets", [])),
         }
 
     @staticmethod

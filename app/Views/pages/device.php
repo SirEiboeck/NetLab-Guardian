@@ -16,13 +16,13 @@ $values = [
 <main class="workspace detail-workspace">
     <div class="section-top page-title-row">
         <div>
-            <a class="back-link" href="details.php#inventory">← Geräte</a>
+            <a class="back-link" href="<?= h($backTarget) ?>">← Geräte</a>
             <h1><?= $isNew ? 'Gerät hinzufügen' : h($device['hostname'] ?: 'Gerät ' . $id) ?></h1>
         </div>
         <div class="device-title-actions">
             <?php if (!$isNew): ?><span class="pill <?= pillClass($status) ?>"><?= h(statusLabel($status)) ?></span><?php endif; ?>
             <?php if (isAdmin() && !$isNew): ?>
-                <a class="button outline device-edit-toggle" href="device.php?id=<?= $id ?><?= $editing ? '' : '&amp;edit=1' ?>"
+                <a class="button outline device-edit-toggle" href="<?= h($devicePageUrl) ?><?= $editing ? '' : '&amp;edit=1' ?>"
                    data-device-edit-toggle aria-controls="device-data-form" aria-expanded="<?= $editing ? 'true' : 'false' ?>">
                     <?= $editing ? 'Bearbeitung beenden' : 'Bearbeiten' ?>
                 </a>
@@ -36,8 +36,9 @@ $values = [
         <div class="section-top"><h2 id="device-info-heading">Gerätedaten</h2></div>
         <?php if (isAdmin()): ?>
         <form id="device-data-form" class="device-form <?= $editing ? 'is-editing' : '' ?>"
-              method="post" action="<?= $isNew ? 'device.php' : 'device.php?id=' . $id ?>" data-device-editor>
+              method="post" action="<?= h($devicePageUrl) ?>" data-device-editor>
             <input type="hidden" name="csrf" value="<?= h(csrf()) ?>">
+            <input type="hidden" name="back" value="<?= h($backTarget) ?>">
             <input type="hidden" name="action" value="save_device">
         <?php endif; ?>
         <div class="table-scroll">
@@ -80,6 +81,22 @@ $values = [
                     <?php endforeach; ?>
                     <tr><th scope="row">Letzte Inventarisierung</th><td><span class="attribute-static-value"><?= h(rackIncidentDate($device['last_discovered_at'] ?? null)) ?></span></td></tr>
                 <?php endif; ?>
+                <?php if (!$isNew && $canViewDeviceCredentials): ?>
+                    <tr><th scope="row">Zugeordnete Zugangsdaten</th><td>
+                        <?php if ($deviceCredentials): ?>
+                            <div class="device-credential-list">
+                                <?php foreach ($deviceCredentials as $credential): ?>
+                                    <div class="device-credential-entry">
+                                        <span><b>Benutzer:</b> <code><?= $credential['username'] === '' ? '(leer)' : h($credential['username']) ?></code></span>
+                                        <span><b>Passwort:</b> <code><?= $credential['pwd'] === '' ? '(leer)' : h($credential['pwd']) ?></code></span>
+                                    </div>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php else: ?>
+                            <span class="attribute-static-value">Keine Zugangsdaten zugeordnet.</span>
+                        <?php endif; ?>
+                    </td></tr>
+                <?php endif; ?>
                 <tr><th scope="row">Rack / HE</th><td>
                     <div class="attribute-content" title="<?= h((string) ($edit['rack_position'] ?? '')) ?>">
                         <span class="device-read-value"><?= h(($edit['rack_position'] ?? '') ?: '—') ?></span>
@@ -121,7 +138,7 @@ $values = [
         </div>
         <?php if (isAdmin()): ?>
             <div class="device-editor-actions" <?= !$editing ? 'hidden' : '' ?> data-device-actions>
-                <a class="button outline" href="<?= $isNew ? 'details.php#inventory' : 'device.php?id=' . $id ?>" data-device-edit-cancel>Abbrechen</a>
+                <a class="button outline" href="<?= h($isNew ? $backTarget : $devicePageUrl) ?>" data-device-edit-cancel>Abbrechen</a>
                 <button class="button light" type="submit"><?= $isNew ? 'Gerät anlegen' : 'Änderungen speichern' ?></button>
             </div>
         </form>
@@ -145,14 +162,14 @@ $values = [
                         <td class="date-cell"><?= h(rackIncidentDate($issue['resolved_at'])) ?></td>
                         <td class="device-incident-actions">
                             <?php if (isAdmin()): ?>
-                                <?php if ($issue['resolved_at'] === null): ?><form method="post" action="device.php?id=<?= $id ?>#incidents">
-                                    <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="action" value="resolve_issue"><input type="hidden" name="issue_id" value="<?= (int) $issue['id'] ?>">
+                                <?php if ($issue['resolved_at'] === null): ?><form method="post" action="<?= h($devicePageUrl) ?>#incidents">
+                                    <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="back" value="<?= h($backTarget) ?>"><input type="hidden" name="action" value="resolve_issue"><input type="hidden" name="issue_id" value="<?= (int) $issue['id'] ?>">
                                     <button type="submit" class="small-action secondary-action">Lösen</button>
                                 </form><?php endif; ?>
                                 <?php if ($issue['source_key'] === null && !str_starts_with((string) $issue['type'], 'Python-Check: ')): ?>
                                     <details class="incident-delete-confirm"><summary>Löschen</summary>
-                                        <form method="post" action="device.php?id=<?= $id ?>#incidents">
-                                            <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="action" value="delete_issue"><input type="hidden" name="issue_id" value="<?= (int) $issue['id'] ?>">
+                                        <form method="post" action="<?= h($devicePageUrl) ?>#incidents">
+                                            <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="back" value="<?= h($backTarget) ?>"><input type="hidden" name="action" value="delete_issue"><input type="hidden" name="issue_id" value="<?= (int) $issue['id'] ?>">
                                             <button type="submit" class="small-action secondary-action">Bestätigen</button>
                                         </form>
                                     </details>
@@ -166,8 +183,8 @@ $values = [
             </table>
         </div>
         <?php if (isAdmin()): ?><details class="detail-add-incident" <?= ($_POST['action'] ?? '') === 'add_issue' && $error ? 'open' : '' ?>><summary>Incident hinzufügen</summary>
-            <form class="device-form" method="post" action="device.php?id=<?= $id ?>#incidents">
-                <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="action" value="add_issue">
+            <form class="device-form" method="post" action="<?= h($devicePageUrl) ?>#incidents">
+                <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="back" value="<?= h($backTarget) ?>"><input type="hidden" name="action" value="add_issue">
                 <div class="form-row"><label>Typ<select name="type" required>
                     <?php foreach (['Warnung', 'Kritisch', 'Nicht erreichbar', 'Info'] as $type): ?><option value="<?= h($type) ?>" <?= ($_POST['type'] ?? '') === $type ? 'selected' : '' ?>><?= h($type) ?></option><?php endforeach; ?>
                 </select></label><label>Meldung<textarea name="description" maxlength="2000" rows="2" required><?= h(($_POST['action'] ?? '') === 'add_issue' ? ($_POST['description'] ?? '') : '') ?></textarea></label></div>
@@ -176,8 +193,8 @@ $values = [
         </details><?php endif; ?>
     </section>
     <?php if (isAdmin()): ?><details class="device-remove-panel"><summary>Gerät aus dem Inventar entfernen</summary>
-        <form method="post" action="device.php?id=<?= $id ?>">
-            <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="action" value="remove_device">
+        <form method="post" action="<?= h($devicePageUrl) ?>">
+            <input type="hidden" name="csrf" value="<?= h(csrf()) ?>"><input type="hidden" name="back" value="<?= h($backTarget) ?>"><input type="hidden" name="action" value="remove_device">
             <p>Das Gerät wird ausgeblendet; Incidents bleiben erhalten.</p>
             <button type="submit" class="button danger">Gerät entfernen</button>
         </form>

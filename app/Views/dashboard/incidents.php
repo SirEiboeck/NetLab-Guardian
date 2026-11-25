@@ -52,7 +52,7 @@
                                     <button type="submit" class="small-action incident-delete-button" aria-label="Incident #<?= (int) $incident['id'] ?> löschen">Löschen</button>
                                 </form>
                             <?php endif; ?>
-                            <a href="device.php?id=<?= (int) $incident['device_id'] ?>#incidents" aria-label="<?= h($incident['device_name'] ?: 'Gerät') ?> öffnen">Details</a>
+                            <a href="<?= h(deviceLink((int) $incident['device_id'], 'details.php?incidents=' . rawurlencode($incidentFilter) . '#issues', '#incidents')) ?>" aria-label="<?= h($incident['device_name'] ?: 'Gerät') ?> öffnen">Details</a>
                         </div>
                     </td>
                 </tr>

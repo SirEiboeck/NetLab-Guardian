@@ -134,7 +134,7 @@ function rackDiscoveryTargets(mixed $discover): array
  * Erstellt Prüfpläne für Rack-Geräte und zusätzliche IPs aus discover.ranges.
  * Standardzugangsdaten stammen aus SQLite; im Browser erscheinen nur Platzhalter.
  * Alle Geräte verwenden denselben globalen Credential-Pool.
- * Das unveränderte Python-Config-Modul identifiziert Credentials am Benutzernamen.
+ * Mehrere Passwörter je Benutzer werden über getrennte Versuche getestet.
  */
 function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settings, bool $includeScan = true): array
 {
@@ -156,6 +156,7 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
 
     // Globale DB-Credentials gelten für alle Geräte.
     $credentialRows = $db->all('credential', [], 10000);
+    $enableSecretRows = $db->all('enable_secret', [], 10000);
     $credentialsById = [];
     foreach ($credentialRows as $row) {
         $credentialsById[(int) $row['id']] = $row;
@@ -177,7 +178,7 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
     // Ein Eintrag ohne ID ist ein temporäres JSON-Credential.
     $effectiveCredentials = [];
     foreach ($entries as $credential) {
-        if (!is_array($credential) || array_diff(array_keys($credential), ['id', 'username', 'password']) ||
+        if (!is_array($credential) || array_diff(array_keys($credential), ['id', 'username', 'password', 'enable_secret']) ||
             !isset($credential['username'], $credential['password']) ||
             !is_string($credential['username']) || !is_string($credential['password'])) {
             throw new RuntimeException('Jedes Credential benötigt username und password (optional: id).');
@@ -186,23 +187,66 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         if ($id !== null && (!is_int($id) || !isset($credentialsById[$id]))) {
             throw new RuntimeException('Ungültige Credential-id in der JSON-Konfiguration.');
         }
-        $username = trim($credential['username']);
+        // Eine Credential-ID referenziert das aktuelle gespeicherte Paar.
+        // Rack-JSONs können einen alten Benutzernamen als Anzeige-Cache
+        // enthalten. Nach dem Bearbeiten muss trotzdem die neue DB-Version
+        // gelten, andernfalls entsteht ein falscher Login-Fehler.
+        $username = $id !== null
+            ? (string) $credentialsById[$id]['username']
+            : trim($credential['username']);
         $password = $credential['password'];
-        if ($username === '' || strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username) ||
-            strlen($password) > 1024 || preg_match('/[\x00-\x1f\x7f]/', $password)) {
+        // Nur für alte benutzerdefinierte Rack-JSONs noch unterstützt.
+        // Normalerweise kommen Enable-Secrets ausschließlich aus der eigenen Tabelle.
+        $enableSecret = $credential['enable_secret'] ?? '';
+        if (!is_string($enableSecret)) {
+            throw new RuntimeException('enable_secret muss ein Text sein.');
+        }
+        if (strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username) ||
+            strlen($password) > 1024 || preg_match('/[\x00-\x1f\x7f]/', $password) ||
+            strlen($enableSecret) > 1024 || preg_match('/[\x00-\x1f\x7f]/', $enableSecret)) {
             throw new RuntimeException('Credential enthält einen ungültigen Benutzernamen oder ein ungültiges Passwort.');
         }
-        if ($password === RACK_DB_PASSWORD) {
-            if ($id === null) {
-                throw new RuntimeException('Für [aus Datenbank] ist eine gültige Credential-id erforderlich.');
-            }
+        if ($id !== null) {
+            // Vorhandene IDs immer gegen die aktuelle DB auflösen: Passwort-
+            // Änderungen wirken ohne manuelles Rack-JSON-Nachpflegen.
             $password = (string) $credentialsById[$id]['pwd'];
+        } elseif ($password === RACK_DB_PASSWORD) {
+            throw new RuntimeException('Für [aus Datenbank] ist eine gültige Credential-id erforderlich.');
         }
-        $effectiveCredentials[] = ['id' => $id, 'username' => $username, 'password' => $password];
+        $effectiveCredentials[] = ['id' => $id, 'username' => $username, 'password' => $password, 'enable_secret' => $enableSecret];
     }
     if (!$effectiveCredentials) {
-        throw new RuntimeException('Keine Zugangsdaten ausgewählt. Bitte Credentials unter „Credentials verwalten“ anlegen oder im JSON ergänzen.');
+        // Für Unterrichtsgeräte mit `line vty ... no login` ist kein
+        // Benutzer-/Passwortpaar erforderlich. Andere Geräte liefern bei
+        // diesem leeren Versuch einen regulären Zugangshinweis.
+        $effectiveCredentials[] = ['id' => null, 'username' => '',
+            'password' => '', 'enable_secret' => ''];
     }
+
+    // Alle für den Rack-Scan ausgewählten Secrets müssen in JEDEM Python-Batch
+    // vorliegen. Sonst verschwinden die Enable-Passwörter beim Aufteilen nach
+    // Benutzername/Passwort und der Scanner meldet falsche Privilegienfehler.
+    // Explizite Enable-Secrets werden vor Passwort-Fallbacks ausprobiert.
+    $enableCandidates = [];
+    foreach ($enableSecretRows as $row) {
+        $secret = (string) $row['secret'];
+        if (!in_array($secret, $enableCandidates, true)) $enableCandidates[] = $secret;
+    }
+    // Kompatibilität: Ein altes manuell bearbeitetes Rack-JSON kann noch
+    // explizite enable_secret-Werte enthalten. NICHT automatisch aus Login-
+    // Passwörtern Enable-Secrets erzeugen: Das sind zwei getrennte Pools.
+    foreach ($effectiveCredentials as $credential) {
+        $secret = $credential['enable_secret'];
+        if ($secret !== '' && !in_array($secret, $enableCandidates, true)) {
+            $enableCandidates[] = $secret;
+        }
+    }
+    // Limit nicht still abschneiden: sonst bleiben gespeicherte Werte ohne
+    // erkennbare Ursache ungetestet.
+    if (count($enableCandidates) > 24) {
+        throw new RuntimeException('Maximal 24 Enable-Secrets pro Scan möglich. Bitte Einträge reduzieren.');
+    }
+    $defaults['enable_secrets'] = $enableCandidates;
 
     // Der normale Prüf-Button berücksichtigt discover.ranges ausdrücklich NICHT.
     $scanTargets = $includeScan ? rackDiscoveryTargets($settings['discover'] ?? null) : [];
@@ -229,8 +273,8 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
     $scanOnlyIps = [];
     $targetOptions = [];
     foreach ($settings['devices'] as $ip => $options) {
-        if (!is_string($ip) || !isset($known[$ip])) {
-            throw new RuntimeException('Unter devices dürfen nur Management-IPs des gewählten Racks stehen.');
+        if (!is_string($ip) || (!isset($known[$ip]) && !($includeScan && isset($scanTargets[$ip])))) {
+            throw new RuntimeException('Unter devices sind nur Rack-Geräte oder IPs aus dem angegebenen Scanbereich erlaubt.');
         }
         $validated = validCheckOptions($options, true);
         if ((int) ($known[$ip]['check_excluded'] ?? 0) === 1) {
@@ -260,13 +304,16 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         $byUsername = [];
         foreach ($effectiveCredentials as $credential) {
             $username = $credential['username'];
-            $password = $credential['password'];
-            if (!isset($byUsername[$username]) || !in_array($password, $byUsername[$username], true)) {
-                $byUsername[$username][] = $password;
+            $entry = ['password' => $credential['password']];
+            if (!isset($byUsername[$username]) || !in_array($entry, $byUsername[$username], true)) {
+                $byUsername[$username][] = $entry;
             }
         }
         if (!$byUsername) {
-            throw new RuntimeException('Für ' . $ip . ' sind keine Credentials konfiguriert.');
+            // Im Schullabor ist ein Telnet-Zugang ohne Passwort zulässig.
+            // Ein leeres Versuchspaar erkennt no-login-VTY, offene CLI oder
+            // einen echten Login-Fehler, ohne Zugangsdaten zu erfinden.
+            $byUsername[''] = [['password' => '']];
         }
         // Gleiche Benutzernamen mit mehreren Passwörtern werden nacheinander probiert.
         $selected = [];

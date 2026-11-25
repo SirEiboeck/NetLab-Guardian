@@ -11,11 +11,12 @@ $unknown = $statusCount('unknown');
         <h1>Übersicht</h1>
         <div class="dashboard-heading-actions">
             <a class="button outline" href="details.php">Geräte &amp; Incidents</a>
-            <?php if (isAdmin()): ?><a class="button light" href="device.php">+ Gerät hinzufügen</a><?php endif; ?>
+            <?php if (isAdmin()): ?><a class="button light" href="device.php?back=index.php%23overview">+ Gerät hinzufügen</a><?php endif; ?>
         </div>
     </div>
     <section class="dashboard-panel status-overview" aria-labelledby="status-overview-heading">
         <div class="panel-heading"><h2 id="status-overview-heading">Statusübersicht</h2></div>
+        <p class="readiness-explanation">Einsatzbereit: letzte CLI-Prüfung ohne offene Befunde. Eingriff erforderlich: offene Probleme (z. B. Login, Hardware oder Erreichbarkeit). Nicht ausreichend geprüft: noch keine Prüfung dokumentiert und kein konkreter Fehler bekannt.</p>
         <div class="donut-grid">
             <?php
             $chartId = 'device-chart';
@@ -24,10 +25,9 @@ $unknown = $statusCount('unknown');
             $chartCenter = $total;
             $chartCenterLabel = 'Geräte gesamt';
             $chartSegments = [
-                ['label' => 'Geprüft', 'count' => $healthy, 'tone' => 'healthy'],
-                ['label' => 'Warnung', 'count' => $warning, 'tone' => 'warning'],
-                ['label' => 'Kritisch', 'count' => $critical, 'tone' => 'critical'],
-                ['label' => 'Nicht geprüft', 'count' => $unknown, 'tone' => 'unknown'],
+                ['label' => 'Einsatzbereit', 'count' => $healthy, 'tone' => 'healthy'],
+                ['label' => 'Eingriff erforderlich', 'count' => $warning + $critical, 'tone' => 'critical'],
+                ['label' => 'Nicht ausreichend geprüft', 'count' => $unknown, 'tone' => 'unknown'],
             ];
             require __DIR__ . '/dashboard/status_chart.php';
 

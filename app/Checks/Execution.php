@@ -1,55 +1,89 @@
 <?php
 declare(strict_types=1);
 
-function rackProbeUnknownIps(array $ips): array
+/**
+ * TCP-Discovery mit zwei kontrollierten Durchläufen.
+ * Im alten Code waren bis zu 96 Sockets gleichzeitig nur 0,5 Sekunden offen.
+ * Ein negatives Resultat war damit häufig bloß ein Timing-Problem.
+ * Jeder Socket wird in allen Pfaden geschlossen; es werden keine VTY-Linien
+ * dauerhaft gehalten. Es wird der konfigurierte Port jedes Ziels verwendet.
+ * @param array<string,int> $targets IP => TCP-Port
+ * @return array<string,bool> IP => erreichbar
+ */
+function rackProbeUnknownIps(array $targets, ?callable $tick = null): array
 {
     $reachable = [];
-    foreach (array_chunk(array_keys($ips), 96) as $batch) {
-        $pending = [];
-        foreach ($batch as $ip) {
-            $connection = @stream_socket_client(
-                'tcp://' . $ip . ':23', $errorNo, $errorText, 0.5,
-                STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT
-            );
-            if (is_resource($connection)) {
-                stream_set_blocking($connection, false);
-                $pending[(int) $connection] = ['ip' => $ip, 'stream' => $connection];
-            }
-        }
-        $deadline = microtime(true) + 0.5;
-        while ($pending && microtime(true) < $deadline) {
-            $write = array_column($pending, 'stream');
-            $read = [];
-            $except = $write;
-            $remainingUs = max(0, (int) (($deadline - microtime(true)) * 1_000_000));
-            $ready = @stream_select($read, $write, $except, 0, $remainingUs);
-            if ($ready === false) break;
-            if ($ready === 0) continue;
-            foreach (array_merge($write, $except) as $stream) {
-                $key = (int) $stream;
-                if (!isset($pending[$key])) continue;
-                // Ein schreibbereiter Socket kann auch ECONNREFUSED melden.
-                if (function_exists('socket_import_stream')) {
-                    $socket = @socket_import_stream($stream);
-                    $connected = $socket !== false && @socket_get_option($socket, SOL_SOCKET, SO_ERROR) === 0;
-                } else {
-                    $connected = @stream_socket_get_name($stream, true) !== false;
+    // Ein zweiter Durchlauf vermeidet Aussetzer bei verzögertem TCP-Handshake.
+    foreach ([1.5, 3.0] as $timeout) {
+        if ($tick !== null) $tick();
+        $remaining = array_diff_key($targets, $reachable);
+        if (!$remaining) break;
+        foreach (array_chunk($remaining, 24, true) as $batch) {
+            if ($tick !== null) $tick();
+            $pending = [];
+            try {
+                foreach ($batch as $ip => $port) {
+                    $host = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
+                        ? '[' . $ip . ']' : $ip;
+                    $connection = @stream_socket_client(
+                        'tcp://' . $host . ':' . (int) $port,
+                        $errorNo, $errorText, $timeout,
+                        STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT
+                    );
+                    if (is_resource($connection)) {
+                        stream_set_blocking($connection, false);
+                        $pending[(int) $connection] = ['ip' => $ip, 'stream' => $connection];
+                    }
                 }
-                if ($connected) $reachable[$pending[$key]['ip']] = true;
-                fclose($stream);
-                unset($pending[$key]);
+                $deadline = microtime(true) + $timeout;
+                while ($pending && microtime(true) < $deadline) {
+                    if ($tick !== null) $tick();
+                    $write = array_column($pending, 'stream');
+                    $read = [];
+                    $except = $write;
+                    $remainingUs = max(0, (int) (($deadline - microtime(true)) * 1000000));
+                    $ready = @stream_select($read, $write, $except, 0, $remainingUs);
+                    if ($ready === false) break;
+                    if ($ready === 0) continue;
+                    foreach (array_merge($write, $except) as $stream) {
+                        $key = (int) $stream;
+                        if (!isset($pending[$key])) continue;
+                        if (function_exists('socket_import_stream')) {
+                            $socket = @socket_import_stream($stream);
+                            $connected = $socket !== false
+                                && @socket_get_option($socket, SOL_SOCKET, SO_ERROR) === 0;
+                        } else {
+                            $connected = @stream_socket_get_name($stream, true) !== false;
+                        }
+                        if ($connected) $reachable[$pending[$key]['ip']] = true;
+                        fclose($stream);
+                        unset($pending[$key]);
+                    }
+                }
+            } finally {
+                // Auch bei stream_select()-Fehler keine offenen TCP-Sockets.
+                foreach ($pending as $item) {
+                    if (is_resource($item['stream'])) fclose($item['stream']);
+                }
             }
+            // Kurze Entlastung für Telnet-/Terminal-Server.
+            usleep(75000);
         }
-        foreach ($pending as $item) fclose($item['stream']);
     }
     return $reachable;
 }
 
-/** Entfernt aus dem Python-Check nur nicht erreichbare, noch unbekannte Scan-IPs. */
-function rackFilterDiscoveryPlans(array $primary, array $retries, array $scanOnlyIps): array
+/** Entfernt nur IPs, deren konfigurierter TCP-Port zweimal nicht erreichbar war. */
+function rackFilterDiscoveryPlans(array $primary, array $retries, array $scanOnlyIps, array $defaults = []): array
 {
     if (!$scanOnlyIps) return [$primary, $retries, 0];
-    $reachable = rackProbeUnknownIps($scanOnlyIps);
+    $targets = [];
+    foreach ($primary as $plan) {
+        if (isset($scanOnlyIps[$plan['ip']])) {
+            $targets[$plan['ip']] = (int) ($plan['options']['port'] ?? $defaults['port'] ?? 23);
+        }
+    }
+    $reachable = rackProbeUnknownIps($targets);
     $primary = array_values(array_filter($primary, static fn(array $plan): bool =>
         !isset($scanOnlyIps[$plan['ip']]) || isset($reachable[$plan['ip']])));
     foreach ($scanOnlyIps as $ip => $_) {
@@ -89,8 +123,10 @@ function rackCheckBatches(array $plans, array $defaults): array
     $batches = [];
     foreach ($groups as $group) {
         $credentials = [];
-        foreach ($group['credentials'] as $username => $password) {
-            $credentials[] = ['username' => (string) $username, 'password' => $password];
+        foreach ($group['credentials'] as $username => $entry) {
+            $credentials[] = is_array($entry)
+                ? ['username' => (string) $username, 'password' => $entry['password']]
+                : ['username' => (string) $username, 'password' => $entry];
         }
         $batches[] = [
             'credentials' => $credentials,
@@ -102,7 +138,21 @@ function rackCheckBatches(array $plans, array $defaults): array
 }
 
 /** Führt alle zu einem Rack gehörenden JSON-Pakete mit dem bestehenden main.py aus. */
-function runRackPlans(array $defaults, array $primary, array $retries, int $timeoutSeconds = 90): array
+/** Bei abgewiesenem oder unbekanntem Login-Dialog weitere Passwörter probieren. */
+function rackCanRetryCredential(mixed $result): bool
+{
+    if (!is_array($result)) return false;
+    $status = $result['status'] ?? null;
+    if (is_array($status)) $status = $status[0] ?? null;
+    if ($status === 'authentication_failed') return true;
+    if ($status !== 'error') return false;
+    foreach ($result['issues'] ?? [] as $issue) {
+        if (is_array($issue) && ($issue['code'] ?? '') === 'unverified_telnet_session') return true;
+    }
+    return false;
+}
+
+function runRackPlans(array $defaults, array $primary, array $retries, int $timeoutSeconds = 240): array
 {
     $results = [];
     foreach (rackCheckBatches($primary, $defaults) as $config) {
@@ -117,9 +167,7 @@ function runRackPlans(array $defaults, array $primary, array $retries, int $time
         foreach ($retries as $ip => $options) {
             if (isset($options[$round])) {
                 $hasMore = true;
-                $status = $results[$ip]['status'] ?? null;
-                if (is_array($status)) $status = $status[0] ?? null;
-                if ($status === 'authentication_failed') {
+                if (rackCanRetryCredential($results[$ip] ?? null)) {
                     $retryPlans[] = $options[$round];
                 }
             }
@@ -156,7 +204,7 @@ function rackPythonFailureHint(string $stderr): string
 }
 
 /** Startet ausschließlich das fest hinterlegte Python-Skript, ohne Shell oder Benutzereingaben als Argumente. */
-function executeRackCheck(array $config, int $timeoutSeconds = 90): array
+function executeRackCheck(array $config, int $timeoutSeconds = 240, ?callable $tick = null): array
 {
     if (!function_exists('proc_open')) {
         throw new RuntimeException('PHP darf keine Prozesse starten (proc_open deaktiviert).');
@@ -195,7 +243,17 @@ function executeRackCheck(array $config, int $timeoutSeconds = 90): array
     }
     $finished = false;
     try {
-        fwrite($pipes[0], $payload);
+        // fwrite() darf weniger Bytes zurückgeben als angefordert. Bei vielen
+        // Discovery-Zielen sonst beschädigte JSON-Eingaben statt voller Scans.
+        $payloadLength = strlen($payload);
+        $offset = 0;
+        while ($offset < $payloadLength) {
+            $written = fwrite($pipes[0], substr($payload, $offset));
+            if ($written === false || $written === 0) {
+                throw new RuntimeException('Python-Konfiguration konnte nicht vollständig übertragen werden.');
+            }
+            $offset += $written;
+        }
         fclose($pipes[0]);
         unset($pipes[0]);
         foreach ($pipes as $pipe) {
@@ -204,6 +262,7 @@ function executeRackCheck(array $config, int $timeoutSeconds = 90): array
         $output = ['', ''];
         $start = microtime(true);
         while ($pipes) {
+            if ($tick !== null) $tick();
             if (microtime(true) - $start > $timeoutSeconds) {
                 throw new RuntimeException('Python-Check nach ' . $timeoutSeconds . ' Sekunden abgebrochen.');
             }
@@ -233,9 +292,16 @@ function executeRackCheck(array $config, int $timeoutSeconds = 90): array
             // Tracebacks ausschließlich im Webserver-Log, nie im HTML anzeigen.
             $safeLog = $output[1];
             $secrets = [];
+            foreach ($config['defaults']['enable_secrets'] ?? [] as $secret) {
+                if (is_string($secret) && $secret !== '') $secrets[$secret] = true;
+            }
             foreach ($config['credentials'] ?? [] as $row) {
-                if (is_array($row) && is_string($row['password'] ?? null) && $row['password'] !== '') {
-                    $secrets[$row['password']] = true;
+                if (is_array($row)) {
+                    foreach (['password', 'enable_secret'] as $key) {
+                        if (is_string($row[$key] ?? null) && $row[$key] !== '') {
+                            $secrets[$row[$key]] = true;
+                        }
+                    }
                 }
             }
             $passwords = array_keys($secrets);

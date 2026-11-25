@@ -1,8 +1,8 @@
 /* Zentrale Stylesheet-Datei. Reihenfolge ist wegen des Cascade-Verhaltens wichtig. */
 @import url('assets/css/foundation.css');
-@import url('assets/css/racks-and-details.css');
+@import url('assets/css/racks-and-details.css?v=20261124-rackqueue-2');
 @import url('assets/css/admin-and-auth.css');
-@import url('assets/css/checks-and-incidents.css?v=20261117-incident-direct-1');
+@import url('assets/css/checks-and-incidents.css?v=20261125-readinessqueue-1');
 @import url('assets/css/dashboard.css');
-@import url('assets/css/ui-unified.css?v=details-20261116');
+@import url('assets/css/ui-unified.css?v=20261125-readinessqueue-1');
 @import url('assets/css/visual-interactions.css?v=20261117-1');

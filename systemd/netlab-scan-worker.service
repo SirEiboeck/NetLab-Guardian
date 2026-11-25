@@ -1,0 +1,25 @@
+[Unit]
+Description=NetLab Guardian - dauerhafter Scan-Worker mit geräteweiser Queue
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=__WEB_USER__
+Group=__WEB_GROUP__
+WorkingDirectory=__PROJECT_ROOT__
+Environment=NETLAB_SCAN_CONCURRENCY=6
+ExecStart=/usr/bin/php __PROJECT_ROOT__/bin/scan_worker.php
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=__PROJECT_ROOT__/storage
+TimeoutStopSec=12
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

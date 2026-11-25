@@ -7,7 +7,7 @@ require_once __DIR__ . '/../Support/ProjectPaths.php';
 final class DBInternalAPI
 {
     private PDO $db;
-    private const TABLES = ['device', 'issue', 'credential', 'device_credential', 'recipient', 'command'];
+    private const TABLES = ['device', 'issue', 'credential', 'device_credential', 'enable_secret', 'recipient', 'command'];
 
     public function __construct(?string $path = null)
     {
@@ -39,6 +39,35 @@ final class DBInternalAPI
         }
 
         $this->db->exec($schema);
+        $this->migrateEnableSecrets();
+    }
+
+    /**
+     * Einmalige, verlustfreie Übernahme der bisherigen pro-Login-Enable-Secrets.
+     * Die alte credential-Spalte wird bei bestehenden Datenbanken nicht gelöscht,
+     * aber künftig weder gelesen noch aktualisiert. Kein erneutes Importieren
+     * nach Löschung eines Secrets durch einen Administrator.
+     */
+    private function migrateEnableSecrets(): void
+    {
+        $exists = $this->db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='enable_secret'")->fetchColumn();
+        if ($exists) return;
+        $this->db->beginTransaction();
+        try {
+            $this->db->exec('CREATE TABLE IF NOT EXISTS enable_secret (
+                id INTEGER PRIMARY KEY,
+                secret TEXT NOT NULL UNIQUE
+            )');
+            $columns = array_column($this->db->query('PRAGMA table_info("credential")')->fetchAll(), 'name');
+            if (in_array('enable_secret', $columns, true)) {
+                $this->db->exec("INSERT OR IGNORE INTO enable_secret(secret)
+                    SELECT DISTINCT enable_secret FROM credential WHERE enable_secret <> ''");
+            }
+            $this->db->commit();
+        } catch (Throwable $error) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            throw $error;
+        }
     }
 
     /** Ergänzt neue Geräte-/Issue-Felder in bestehenden Inventaren automatisch. */
@@ -78,6 +107,7 @@ final class DBInternalAPI
                 }
             }
         }
+        $this->migrateEnableSecrets();
         // Nicht automatisch ermittelbare Inventarfelder aus Alt-Datenbanken entfernen.
         // SQLite >= 3.35 unterstützt DROP COLUMN; bei älteren Versionen
         // keinen risikoreichen Tabellen-Neuaufbau im laufenden Webrequest ausführen.
@@ -100,6 +130,9 @@ final class DBInternalAPI
         if ($addedLastSeen) {
             $this->db->exec('UPDATE issue SET last_seen_at = detected_at WHERE last_seen_at IS NULL');
         }
+        // Live-Rack-Status: Scan-Aufgaben werden regelmäßig über die IP
+        // mit dem Inventar verknüpft. Den Poll auch bei /24-Scans schnell halten.
+        $this->db->exec('CREATE INDEX IF NOT EXISTS idx_device_management_ip ON device(management_ip)');
         // Pro Gerät darf ein bestimmter automatischer Fehler nur einmal offen sein.
         // Manuelle Issues besitzen keinen source_key und sind davon unberührt.
         $this->db->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_issue_open_source_key
@@ -196,6 +229,19 @@ final class DBInternalAPI
         return $stmt->rowCount() > 0;
     }
 
+    /** Gespeicherte Zuordnung aus device_credential; nur im Admin-Detail anzeigen. */
+    public function credentialsForDevice(int $deviceId): array
+    {
+        if ($deviceId < 1) return [];
+        $stmt = $this->db->prepare('SELECT c.id, c.username, c.pwd
+            FROM device_credential AS dc
+            INNER JOIN credential AS c ON c.id = dc.credential_id
+            WHERE dc.device_id = ?
+            ORDER BY c.username COLLATE NOCASE, c.id');
+        $stmt->execute([$deviceId]);
+        return $stmt->fetchAll();
+    }
+
     public function activeDevices(): array
     {
         return $this->all('device', ['removed_at' => null]);
@@ -242,6 +288,7 @@ final class DBInternalAPI
         $valid = ($outcome['valid_response'] ?? false) === true;
         $structured = ($outcome['structured'] ?? false) === true;
         $evaluated = array_fill_keys($outcome['evaluated'] ?? [], true);
+        $skipped = array_fill_keys($outcome['skipped'] ?? [], true);
         $failed = [];
         $cliErrorCodes = ['access_denied', 'cli_error', 'invalid_output', 'unsupported_command', 'execution_failed'];
         $hasCommandResult = false;
@@ -303,6 +350,10 @@ final class DBInternalAPI
                     // eine konkrete CLI-Meldung ersetzt, nicht durch Timeout.
                     $mayResolve = $structured && ($evaluated || $hasCommandResult);
                 } elseif (isset($evaluated[$command])) {
+                    $mayResolve = true;
+                } elseif ($code === 'unsupported_command' && isset($skipped[$command])) {
+                    // Früher als Defekt gewerteter, modellabhängig ungültiger
+                    // Befehl wird entfernt. Andere offene Befunde bleiben!
                     $mayResolve = true;
                 } elseif (isset($failed[$command]) && in_array($code, $cliErrorCodes, true)) {
                     // CLI-Fehler wird durch einen neuen CLI-Fehler abgelöst,

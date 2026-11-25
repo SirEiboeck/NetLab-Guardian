@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 // Rack-Aktionen sind ausschließlich auf der visuellen Startseite zulässig.
+require_once __DIR__ . '/../Queue/ScanQueue.php';
 $devices = $db->all('device', ['removed_at' => null], 10000);
 $checkCredentialRows = isAdmin() ? $db->all('credential', [], 10000) : [];
 $checkCommands = isAdmin()
@@ -27,17 +28,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $rackDevices = array_values(array_filter($devices, static fn(array $device): bool => rackScanPosition($device['rack_position'])[0] === $rack));
 
-        if ($mode === 'toggle_exclusion') {
+        if ($mode === 'check_device') {
+            $deviceId = positiveId($_POST['device_id'] ?? null);
+            $target = null;
+            foreach ($rackDevices as $candidate) {
+                if ((int) $candidate['id'] === $deviceId && $candidate['removed_at'] === null) {
+                    $target = $candidate;
+                    break;
+                }
+            }
+            if ($target === null) throw new RuntimeException('Gerät nicht im ausgewählten Rack gefunden.');
+            if ((int) ($target['check_excluded'] ?? 0) === 1) {
+                throw new RuntimeException('Gerät ist von automatischen Prüfungen ausgeschlossen. Schloss zuerst öffnen.');
+            }
+            $ip = trim((string) ($target['management_ip'] ?? ''));
+            if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+                throw new RuntimeException('Für das Gerät ist keine gültige Management-IP hinterlegt.');
+            }
+            $settings = rackEditableConfig($rack, [$target], $checkCommands, $checkCredentialRows);
+            $settings['devices'] = (array) $settings['devices'];
+            [$defaults, $primary, $retries] = rackExecutionPlans($db, [$target], $settings, false);
+            $jobId = (new ScanQueue())->enqueue($rack, 'check', $defaults, $primary, $retries, [], true);
+            $_SESSION['rack_check_notice'] = [
+                'rack' => $rack, 'success' => true,
+                'message' => 'Gerät ' . ($target['hostname'] ?: $ip) . ' für eine Einzelprüfung eingereiht (Auftrag #' . $jobId . ').',
+                'failures' => [], 'registered' => [], 'registered_count' => 0,
+            ];
+        } elseif ($mode === 'toggle_exclusion') {
             $deviceId = positiveId($_POST['device_id'] ?? null);
             $exclude = (string) ($_POST['exclude'] ?? '');
             if ($deviceId < 1 || !in_array($exclude, ['0', '1'], true)) {
                 throw new RuntimeException('Ungültige Geräte- oder Schloss-Auswahl.');
             }
             // Derselbe Lock wie beim Check verhindert Änderungen während eines Prüflaufs.
-            $lock = fopen(ProjectPaths::rackLock(), 'c');
-            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
-                throw new RuntimeException('Es läuft bereits ein Rack-Check. Bitte anschließend erneut versuchen.');
-            }
+            $lock = RackCheckLock::acquire();
             try {
                 // Gerätezugehörigkeit unter dem Lock frisch prüfen (nicht aus altem HTML übernehmen).
                 $currentDevice = $db->get('device', $deviceId);
@@ -54,69 +78,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             // Der neue Schlosszustand ist direkt nach dem Redirect sichtbar.
         } else {
-            // Sämtliche Planung und Ausführung unter demselben Lock wie die
-            // Ausschlussverwaltung: keine veralteten Flags aus parallelen Requests.
-            $lock = fopen(ProjectPaths::rackLock(), 'c');
-            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
-                throw new RuntimeException('Es läuft bereits ein Rack-Check. Bitte danach erneut starten.');
+            // Queue-Annahme bleibt auch möglich, während der tägliche systemd-
+            // Check läuft: erst der Worker synchronisiert beim Speichern per flock.
+            // Neue Ausschlüsse werden vor jedem Geräteversuch erneut geprüft.
+            $devices = $db->all('device', ['removed_at' => null], 10000);
+            $rackDevices = array_values(array_filter($devices, static fn(array $device): bool => rackScanPosition($device['rack_position'])[0] === $rack));
+            $action = (string) ($_POST['action'] ?? '');
+            if (!in_array($action, ['check', 'scan'], true)) {
+                throw new RuntimeException('Bitte „Prüfen“ oder „IP-Scan + Prüfen“ auswählen.');
             }
-            try {
-                $devices = $db->all('device', ['removed_at' => null], 10000);
-                $rackDevices = array_values(array_filter($devices, static fn(array $device): bool => rackScanPosition($device['rack_position'])[0] === $rack));
-                $action = (string) ($_POST['action'] ?? '');
-                if (!in_array($action, ['check', 'scan'], true)) {
-                    throw new RuntimeException('Bitte „Prüfen“ oder „IP-Scan + Prüfen“ auswählen.');
+            $includeScan = $action === 'scan';
+            if ($mode === 'default') {
+                $settings = rackEditableConfig($rack, $rackDevices, $checkCommands, $checkCredentialRows);
+                $settings['devices'] = (array) $settings['devices'];
+                foreach ($settings['devices'] as &$options) $options = [];
+                unset($options);
+            } elseif ($mode === 'custom') {
+                $raw = (string) ($_POST['settings_json'] ?? '');
+                if (strlen($raw) > 64_000) {
+                    throw new RuntimeException('JSON-Konfiguration darf maximal 64 KB groß sein.');
                 }
-                $includeScan = $action === 'scan';
-                if ($mode === 'default') {
-                    $settings = rackEditableConfig($rack, $rackDevices, $checkCommands, $checkCredentialRows);
-                    $settings['devices'] = (array) $settings['devices'];
-                    foreach ($settings['devices'] as &$options) $options = [];
-                    unset($options);
-                } elseif ($mode === 'custom') {
-                    $raw = (string) ($_POST['settings_json'] ?? '');
-                    if (strlen($raw) > 64_000) {
-                        throw new RuntimeException('JSON-Konfiguration darf maximal 64 KB groß sein.');
-                    }
-                    $settings = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-                } else {
-                    throw new RuntimeException('Unbekannte Prüfaktion.');
-                }
-                [$defaults, $primary, $retries, $skipped, $scanOnlyIps, $scanSize, $skippedExcluded] = rackExecutionPlans(
-                    $db, $rackDevices, $settings, $includeScan
-                );
-                foreach ($rackDevices as $device) {
-                    if ((int) ($device['check_excluded'] ?? 0) !== 1 && !filter_var(trim((string) $device['management_ip']), FILTER_VALIDATE_IP)) {
-                        ++$skipped;
-                    }
-                }
-                set_time_limit(130);
-                // Nur beim IP-Scan unbekannte IPs per TCP vortesten.
-                [$primary, $retries, $scanResponsive] = $includeScan
-                    ? rackFilterDiscoveryPlans($primary, $retries, $scanOnlyIps)
-                    : [$primary, $retries, 0];
-                $results = $primary ? runRackPlans($defaults, $primary, $retries) : [];
-                [$counts, $failures, $registered, $withoutUnit] = saveRackCheckResults(
-                    $db, $devices, $primary, $retries, $results, $rack, $scanOnlyIps
-                );
-                $ok = $counts['ok'] ?? 0;
-                $total = array_sum($counts);
-                $message = "Rack $rack · $ok/$total erfolgreich";
-                if ($includeScan) $message .= ' · ' . count($registered) . ' neu';
-                if ($withoutUnit) $message .= " · $withoutUnit ohne HE";
-                if ($skippedExcluded) $message .= " · $skippedExcluded ausgeschlossen";
-                if ($skipped) $message .= " · $skipped übersprungen";
-                $_SESSION['rack_check_notice'] = [
-                    'rack' => $rack, 'success' => !$failures && !$skipped,
-                    'message' => $message,
-                    'failures' => array_slice($failures, 0, 20),
-                    'registered' => array_slice($registered, 0, 40),
-                    'registered_count' => count($registered),
-                ];
-            } finally {
-                flock($lock, LOCK_UN);
-                fclose($lock);
+                $settings = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            } else {
+                throw new RuntimeException('Unbekannte Prüfaktion.');
             }
+            [$defaults, $primary, $retries, $skipped, $scanOnlyIps, $scanSize, $skippedExcluded] = rackExecutionPlans(
+                $db, $rackDevices, $settings, $includeScan
+            );
+            foreach ($rackDevices as $device) {
+                if ((int) ($device['check_excluded'] ?? 0) !== 1 && !filter_var(trim((string) $device['management_ip']), FILTER_VALIDATE_IP)) {
+                    ++$skipped;
+                }
+            }
+            // Ab hier keine Python-Aufrufe mehr im HTTP-Request. Der
+            // dauerhafte systemd-Worker verarbeitet jedes Gerät separat.
+            // Gerade deshalb können die anderen Racks parallel eingereiht werden.
+            $jobId = (new ScanQueue())->enqueue(
+                $rack, $action, $defaults, $primary, $retries, $scanOnlyIps
+            );
+            $message = "Rack $rack: Auftrag #$jobId eingereiht (" . count($primary) . " Geräte/IPs).";
+            if ($skippedExcluded) $message .= " $skippedExcluded ausgeschlossen.";
+            if ($skipped) $message .= " $skipped übersprungen.";
+            $failures = [];
+            $registered = [];
+            $_SESSION['rack_check_notice'] = [
+                'rack' => $rack, 'success' => true,
+                'message' => $message,
+                'failures' => array_slice($failures, 0, 20),
+                'registered' => array_slice($registered, 0, 40),
+                'registered_count' => 0,
+            ];
         }
     } catch (Throwable $error) {
         $_SESSION['rack_check_notice'] = [
@@ -130,3 +141,5 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // Nach der POST-Verarbeitung die aktuelle Statistik berechnen.
 require __DIR__ . '/monitoring.php';
+// Neu per TCP erreichte Geräte sind bereits während des Scans Inventareinträge.
+// Deshalb werden sie ohne künstlichen Aufschub in der Rack-Ansicht dargestellt.

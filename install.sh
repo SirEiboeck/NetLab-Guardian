@@ -39,6 +39,9 @@ Beispiele:
 
 Der Installer erstellt python_scripts/.venv und prüft PHP-PDO-SQLite,
 Rechte sowie den Start des Python-Interpreters durch den Webserverbenutzer.
+Die Rack-Scans laufen nun als dauerhafte systemd-Queue (netlab-scan-worker.service).
+IP-Scan und Gerätecheck bleiben beim Seitenwechsel erhalten und verarbeiten die
+Racks nacheinander mit einer Zeitgrenze pro Gerät. Der Installer aktiviert den Dienst.
 Der tägliche Incident-Mail-Timer startet zunächst die bestehenden Python-Gerätechecks
 für alle bekannten, freigegebenen Geräte und verschickt danach den aktualisierten Bericht. Beim ersten Lauf entsteht
 config/incident_mail.php; das SMTP-Passwort wird mit --set-mail-password separat
@@ -90,9 +93,14 @@ VENV_PY="$VENV/bin/python"
 
 as_app() { runuser -u "$APP_USER" -- "$@"; }
 as_web() { runuser -u "$WEB_USER" -- "$@"; }
-for f in schema.sql bin/user.php db_internal_api.php app/Database/db_internal_api.php app/Controllers/incident_actions.php app/Support/ProjectPaths.php public/index.php python_scripts/main.py python_scripts/device_metadata.py python_scripts/requirements.txt; do
+for f in schema.sql bin/user.php db_internal_api.php app/Database/db_internal_api.php app/Controllers/incident_actions.php app/Support/ProjectPaths.php public/index.php public/credentials.php app/Views/pages/credentials.php python_scripts/main.py python_scripts/device_metadata.py python_scripts/requirements.txt; do
     need_file "$f"
 done
+# Der Installer kopiert keine App-Dateien. Fehlende Versionsmarkierung weist
+# daher auf Entpacken ins falsche Verzeichnis bzw. alte Projektdateien hin.
+if ! grep -Fq 'Getrennte Verwaltung (Split v3)' "$ROOT/app/Views/pages/credentials.php"; then
+    fail "Im Installationsverzeichnis $ROOT liegt NICHT die neue, getrennte Zugangsdaten-Oberfläche (Split v3). Neue ZIP zuerst in den tatsächlichen Projektordner entpacken."
+fi
 [[ ! -L "$STORAGE" && ! -L "$DB" && ! -L "$VENV" ]] || fail 'storage/, SQLite-Datei oder .venv ist ein Symlink; bitte manuell prüfen.'
 php_has_sqlite() { command -v php >/dev/null 2>&1 && php -r 'exit(extension_loaded("pdo_sqlite") ? 0 : 1);' >/dev/null 2>&1; }
 python_ok() { command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; }
@@ -116,10 +124,36 @@ check_install() {
     else
         echo '  FEHLER: storage/ ist nicht für beide Benutzer beschreibbar'; errors=1
     fi
+    if [[ -f "$STORAGE/rack_check.lock" && ! -L "$STORAGE/rack_check.lock" ]] \
+       && as_app test -r "$STORAGE/rack_check.lock" && as_app test -w "$STORAGE/rack_check.lock" \
+       && as_web test -r "$STORAGE/rack_check.lock" && as_web test -w "$STORAGE/rack_check.lock"; then
+        echo '  OK: rack_check.lock für Webserver und systemd-Benutzer les-/schreibbar'
+    else
+        echo '  FEHLER: rack_check.lock fehlt oder ist nicht für beide Benutzer zugänglich (sudo bash install.sh korrigiert dies)'; errors=1
+    fi
+    if [[ -d "$STORAGE/scan_jobs" && ! -L "$STORAGE/scan_jobs" ]] \
+       && as_web test -w "$STORAGE/scan_jobs" && as_web test -x "$STORAGE/scan_jobs"; then
+        echo '  OK: Geschützter Queue-Speicher für Scan-Aufträge beschreibbar'
+    else
+        echo '  FEHLER: scan_jobs-Verzeichnis fehlt oder ist für Webserver nicht nutzbar'; errors=1
+    fi
     if as_web test -r "$ROOT/public/index.php" && as_web test -r "$ROOT/app/Database/db_internal_api.php"; then
         echo '  OK: Webserver kann Website/Backend lesen'
     else
         echo '  FEHLER: Webserver kann Website/Backend nicht lesen (ggf. übergeordnete Ordner prüfen)'; errors=1
+    fi
+    # Vor allem bei Updates aus ZIPs mit 0600-Dateirechten prüfen, ob die
+    # DB-Einstiegsdatei, das Schema und alle Includes zugänglich sind.
+    if as_app test -r "$ROOT/db_internal_api.php" \
+        && as_app test -r "$ROOT/schema.sql" \
+        && as_app test -r "$ROOT/bootstrap.php" \
+        && as_app test -r "$ROOT/app/Database/db_internal_api.php" \
+        && as_web test -r "$ROOT/db_internal_api.php" \
+        && as_web test -r "$ROOT/schema.sql" \
+        && as_web test -r "$ROOT/bootstrap.php"; then
+        echo '  OK: Deploy-Benutzer und Webserver können DB-Loader, Schema und Bootstrap lesen'
+    else
+        echo '  FEHLER: PHP-Quellcode im Projektstamm nicht zugänglich (sudo bash install.sh korrigiert dies)'; errors=1
     fi
     if [[ -f "$DB" ]] && php_has_sqlite && as_web php -r '$pdo = new PDO("sqlite:" . $argv[1]); $pdo->query("SELECT name FROM sqlite_master LIMIT 1");' "$DB" 2>/dev/null; then
         echo '  OK: Webserver-Benutzer kann die Datenbank mit PHP öffnen'
@@ -139,6 +173,60 @@ check_install() {
     return 0
 }
 
+# Die Rack-Sperrdatei muss zwischen PHP-FPM und systemd gemeinsam verwendbar
+# sein. systemd verwendet UMask=0077 und würde eine fehlende Datei sonst als
+# 0600 erstellen, die PHP nicht öffnen kann. Bestehende Inodes nie löschen:
+# ein gerade gehaltener flock würde sonst durch eine zweite Datei umgangen.
+prepare_rack_check_lock() {
+    [[ -d "$STORAGE" && ! -L "$STORAGE" ]] || fail 'storage/ fehlt oder ist ein Symlink.'
+    local lock="$STORAGE/rack_check.lock"
+    [[ ! -L "$lock" ]] || fail 'Die Rack-Sperrdatei darf kein Symlink sein.'
+    if [[ ! -e "$lock" ]]; then
+        (umask 0007; as_app touch -- "$lock") \
+            || fail 'rack_check.lock kann als Deploy-Benutzer nicht erstellt werden.'
+    fi
+    [[ -f "$lock" ]] || fail 'rack_check.lock muss eine reguläre Datei sein.'
+    chown "$APP_USER:$WEB_GROUP" "$lock"
+    chmod 0660 "$lock"
+}
+
+# Geschützte temporäre Job-Konfigurationen enthalten nur bis zum Abarbeiten
+# die effektiven Zugangsdaten. Der Webserver und der Worker laufen identisch
+# unter WEB_USER; andere Benutzer dürfen den Inhalt nicht lesen.
+prepare_scan_queue_storage() {
+    local dir="$STORAGE/scan_jobs"
+    [[ ! -L "$dir" ]] || fail 'storage/scan_jobs darf kein Symlink sein.'
+    install -d -o "$WEB_USER" -g "$WEB_GROUP" -m 0700 "$dir"
+    chmod 0700 "$dir"
+}
+
+setup_scan_worker() {
+    say 'Aktiviere dauerhafte Rack-Scan-Warteschlange'
+    need_file systemd/netlab-scan-worker.service
+    need_file bin/scan_worker.php
+    need_file bin/scan_device.php
+    need_file app/Queue/ScanDeviceTask.php
+    need_file app/Queue/ScanQueue.php
+    prepare_scan_queue_storage
+    if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
+        echo '  WARNUNG: systemd nicht aktiv. Scans bleiben eingereiht, bis bin/scan_worker.php manuell läuft.' >&2
+        return 0
+    fi
+    [[ "$ROOT" != *'|'* && "$ROOT" != *'&'* && "$ROOT" != *$'\n'* && "$ROOT" != *' '* ]] \
+        || fail 'Für den systemd-Scan-Worker muss der Projektpfad ohne Leerzeichen, |, & oder Zeilenumbruch sein.'
+    sed -e "s|__PROJECT_ROOT__|$ROOT|g" \
+        -e "s|__WEB_USER__|$WEB_USER|g" \
+        -e "s|__WEB_GROUP__|$WEB_GROUP|g" \
+        "$ROOT/systemd/netlab-scan-worker.service" > /etc/systemd/system/netlab-scan-worker.service
+    chmod 0644 /etc/systemd/system/netlab-scan-worker.service
+    systemctl daemon-reload
+    systemctl enable netlab-scan-worker.service >/dev/null
+    systemctl restart netlab-scan-worker.service
+    systemctl is-active --quiet netlab-scan-worker.service \
+        || fail 'Der Scan-Worker ist nicht aktiv: journalctl -u netlab-scan-worker.service -n 40 prüfen.'
+    echo '  OK: netlab-scan-worker.service läuft und übernimmt die persistente Queue.'
+}
+
 # SMTP-Passwort ausschließlich außerhalb des Projekts ablegen, niemals in Git.
 MAIL_PASSWORD_DIR=/etc/netlab-guardian
 MAIL_PASSWORD_ENCRYPTED="$MAIL_PASSWORD_DIR/smtp-password.cred"
@@ -150,10 +238,27 @@ set_mail_password() {
     [[ ! -L "$MAIL_PASSWORD_DIR" && ! -L "$MAIL_PASSWORD_ENCRYPTED" && ! -L "$MAIL_PASSWORD_PLAIN" ]] \
         || fail 'Passwort-Pfade dürfen keine Symlinks sein.'
     install -d -o root -g root -m 0700 "$MAIL_PASSWORD_DIR"
-    local secret
-    IFS= read -r -s -p 'SMTP-Passwort oder App-Passwort (Eingabe unsichtbar): ' secret </dev/tty || fail 'Passwort-Eingabe abgebrochen.'
-    printf '\n'
-    [[ -n "$secret" ]] || fail 'Ein leeres Passwort ist nicht erlaubt.'
+    local secret='' confirmation=''
+    while true; do
+        IFS= read -r -s -p 'SMTP-Passwort oder App-Passwort (Eingabe unsichtbar): ' secret </dev/tty \
+            || fail 'Passwort-Eingabe abgebrochen.'
+        printf '\n'
+        if [[ -z "$secret" ]]; then
+            echo '  Ein leeres Passwort ist nicht erlaubt. Bitte erneut eingeben.' >&2
+            continue
+        fi
+        IFS= read -r -s -p 'SMTP-Passwort wiederholen (Eingabe unsichtbar): ' confirmation </dev/tty \
+            || fail 'Passwort-Bestätigung abgebrochen.'
+        printf '\n'
+        if [[ "$secret" != "$confirmation" ]]; then
+            echo '  Passwörter stimmen nicht überein. Bitte beide erneut eingeben.' >&2
+            secret=''
+            confirmation=''
+            continue
+        fi
+        confirmation=''
+        break
+    done
     if command -v systemd-creds >/dev/null 2>&1; then
         local tmp
         tmp="$(mktemp "$MAIL_PASSWORD_DIR/.smtp-password.cred.XXXXXXXX")"
@@ -288,6 +393,7 @@ setup_mail_service() {
             || echo '  WARNUNG: Keine TTF-Schrift vorhanden; Diagrammziffern nutzen Fallback.' >&2
     fi
     prepare_mail_config
+    prepare_rack_check_lock
     local conf="$ROOT/config/incident_mail.php"
 
     if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
@@ -344,10 +450,50 @@ setup_mail_service() {
     echo "  Incident-Mail-Timer aktiviert: $calendar (1x täglich; erst Gerätecheck, dann Bericht)."
 }
 
+# Dateien aus älteren ZIP-Paketen konnten mit 0600 geliefert und als root
+# entpackt worden sein. Die Datenbankmigration läuft aber mit as_app, und
+# PHP muss die Dateien später als WEB_USER laden können. Berechtigungen
+# daher VOR jedem PHP-Aufruf korrigieren, auch bei --mail-only.
+# storage/, backups/ und private Mail-Konfiguration werden hier NICHT angerührt.
+prepare_project_code_permissions() {
+    say 'Korrigiere Zugriffsrechte auf die Projektdateien'
+    [[ ! -L "$ROOT" ]] || fail 'Der Projektstamm darf kein Symlink sein.'
+    chown "$APP_USER:$WEB_GROUP" "$ROOT"
+    chmod u+rwx,g+rx,g-w,o-w "$ROOT"
+
+    local dir file
+    for dir in app public python_scripts bin; do
+        [[ -d "$ROOT/$dir" && ! -L "$ROOT/$dir" ]] \
+            || fail "Projektverzeichnis fehlt oder ist ein Symlink: $dir"
+        chown -R "$APP_USER:$WEB_GROUP" "$ROOT/$dir"
+        chmod -R u+rwX,g+rX,g-w,o-w "$ROOT/$dir"
+    done
+    # Diese Dateien liegen NICHT unter app/; bisher wurden sie übersehen.
+    for file in db_internal_api.php bootstrap.php schema.sql; do
+        [[ -f "$ROOT/$file" && ! -L "$ROOT/$file" ]] \
+            || fail "Projektdatei fehlt oder ist ein Symlink: $file"
+        chown "$APP_USER:$WEB_GROUP" "$ROOT/$file"
+        chmod 0640 "$ROOT/$file"
+    done
+    # Direkte Ausführung via sudo ./install.sh muss auch nach dem Entpacken
+    # einer alten ZIP mit 0600-Dateirechten möglich sein.
+    if [[ -f "$ROOT/install.sh" && ! -L "$ROOT/install.sh" ]]; then
+        chown "$APP_USER:$WEB_GROUP" "$ROOT/install.sh"
+        chmod 0750 "$ROOT/install.sh"
+    fi
+    # Nur die unkritische Vorlage freigeben; incident_mail.php bleibt privat.
+    if [[ -f "$ROOT/config/incident_mail.example.php" \
+        && ! -L "$ROOT/config/incident_mail.example.php" ]]; then
+        chown "$APP_USER:$WEB_GROUP" "$ROOT/config/incident_mail.example.php"
+        chmod 0640 "$ROOT/config/incident_mail.example.php"
+    fi
+}
+
 if (( CHECK_ONLY )); then
     check_install
     exit $?
 fi
+prepare_project_code_permissions
 if (( CONFIGURE_MAIL )); then
     configure_mail_interactively
     setup_mail_service
@@ -439,17 +585,8 @@ chown "$APP_USER:$WEB_GROUP" "$STORAGE"
 chmod 2770 "$STORAGE"
 chown "$APP_USER:$WEB_GROUP" "$BACKUPS"
 chmod 0700 "$BACKUPS"
-chgrp "$WEB_GROUP" "$ROOT"
-chmod g+rx,g-w,o-w "$ROOT"
-for dir in app public python_scripts bin; do
-    chgrp -R "$WEB_GROUP" "$ROOT/$dir"
-    chmod -R g+rX,g-w "$ROOT/$dir"
-done
-chown "$APP_USER:$WEB_GROUP" "$ROOT/python_scripts"
-chmod u+rwx,g+rx,g-w "$ROOT/python_scripts"
-if [[ -d "$VENV" ]]; then
-    chown -R "$APP_USER:$WEB_GROUP" "$VENV"
-fi
+# Die Quellcode-Rechte sind bereits vor PHP-/Mail-Aufrufen repariert.
+# Die Datenbank- und Storage-Rechte werden unabhängig davon gesetzt.
 if [[ -e "$DB" ]]; then
     [[ -f "$DB" ]] || fail 'storage/inventory.sqlite ist keine reguläre Datei.'
     chown "$APP_USER:$WEB_GROUP" "$DB"
@@ -466,10 +603,8 @@ if [[ -e "$DB" ]]; then
     chmod 0600 "$backup"
     echo "  SQLite-Sicherheitskopie: $backup"
 fi
-if [[ -f "$STORAGE/rack_check.lock" && ! -L "$STORAGE/rack_check.lock" ]]; then
-    chown "$APP_USER:$WEB_GROUP" "$STORAGE/rack_check.lock"
-    chmod 0660 "$STORAGE/rack_check.lock"
-fi
+prepare_rack_check_lock
+prepare_scan_queue_storage
 say 'Erstelle/aktualisiere Python-Umgebung'
 if [[ ! -x "$VENV_PY" ]]; then
     (umask 022; as_app python3 -m venv "$VENV") || fail 'python3 -m venv fehlgeschlagen. Paket python3-venv prüfen.'
@@ -503,6 +638,13 @@ if [[ -t 0 && -r /dev/tty && ! -f "$ROOT/config/incident_mail.php" ]]; then
     fi
 fi
 setup_mail_service
-say 'Installation abgeschlossen. DocumentRoot muss auf public/ zeigen.'
+setup_scan_worker
+say 'Installation abgeschlossen (Login-Zugänge und Enable-Secrets: Split v3). DocumentRoot muss auf public/ zeigen.'
 echo "Web-Adresse / DocumentRoot: $ROOT/public"
+echo "Installierte Zugangsdaten-Ansicht: $ROOT/app/Views/pages/credentials.php"
+echo 'Split v3 ist im aktuellen Projektverzeichnis bestätigt.'
+echo 'Falls im Browser noch Enable-Secret in der Login-Tabelle steht:'
+echo '  1. Webserver-DocumentRoot prüfen (z. B. apache2ctl -S).'
+echo '  2. PHP-FPM/Apache-OPcache des tatsächlich benutzten Servers neu laden.'
+
 echo 'Bei Apache/PHP-FPM nach geänderter SQLite-PHP-Erweiterung Dienst neu starten.'

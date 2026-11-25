@@ -8,7 +8,7 @@ from device_checker import DevicePool
 def main():
     config = Config(json.load(sys.stdin))
 
-    result = DevicePool(workers=20).run(config.devices)
+    result = DevicePool(workers=4).run(config.devices)
 
     json.dump(result, sys.stdout)
 

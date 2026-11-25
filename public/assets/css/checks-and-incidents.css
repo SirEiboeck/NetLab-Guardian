@@ -179,3 +179,25 @@
 .incident-direct-actions .incident-delete-button { background:#402329; color:#ffc1c6; border:1px solid #925562; }
 .incident-direct-actions .incident-delete-button:hover, .incident-direct-actions .incident-delete-button:focus-visible { background:#61323b; }
 .inventory-model-detail { display:block; margin-top:3px; color:var(--muted, #9cb4c2); font-size:12px; }
+
+/* Gerätedaten: Passwörter nie ohne bewusste Aktion anzeigen. */
+.credential-reveal-hint{color:var(--muted, #a6b9c7);font-size:.88rem;margin:8px 0 16px}
+.credential-display-cell{white-space:nowrap}
+.credential-password-value{display:inline-block;max-width:330px;overflow-wrap:anywhere;white-space:normal;vertical-align:middle;font-family:ui-monospace,monospace;margin-right:12px}
+.credential-reveal-button{cursor:pointer}
+
+/* Einzelgeräteprüfung ersetzt das frühere Notizsymbol; das Schloss bleibt separat. */
+.device-queue-form { position: relative; z-index: 3; flex: 0 0 auto; margin: 0; display: flex; }
+.device-queue-button {
+    width: 25px; height: 25px; padding: 0; border: 1px solid #316c86;
+    border-radius: 5px; background: #0e2a36; color: #93d9f5;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-family: inherit; font-weight: 700; font-size: 20px; line-height: 1; cursor: pointer;
+}
+.device-queue-button:hover:not(:disabled) { background: #1d5367; color: #edfbff; }
+.device-queue-button:focus-visible { outline: 2px solid #7ccbf7; outline-offset: 2px; }
+.device-queue-button:disabled { opacity: .35; cursor: not-allowed; }
+.unpositioned-device .device-queue-button { width: 23px; height: 23px; }
+/* Warn- und kritische Befunde entsprechen beide "Eingriff erforderlich". */
+.rack-frame .device.warning { border-color: #91505a; }
+.readiness-explanation { margin: 2px 20px 15px; color: #a8becb; font-size: 12px; line-height: 1.5; }

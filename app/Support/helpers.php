@@ -26,9 +26,22 @@ function isAdmin(): bool
 {
     return loggedIn() && $_SESSION['role'] === 'admin';
 }
+function isAjaxFormPost(): bool
+{
+    // Der FormData-Marker funktioniert auch, wenn ein Reverse-Proxy die
+    // X-Requested-With-Header nicht an PHP-FPM weiterreicht.
+    return (string) ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+        && ((string) ($_POST['_netlab_ajax'] ?? '') === '1'
+            || strtolower((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest');
+}
 function requireLogin(): void
 {
     if (!loggedIn()) {
+        if (isAjaxFormPost()) {
+            header('X-NetLab-Redirect: login.php');
+            http_response_code(401);
+            exit;
+        }
         header('Location: login.php', true, 303);
         exit;
     }
@@ -48,7 +61,7 @@ function redirect(string $destination): never
     // würde sonst einen 404 auslösen, obwohl der POST bereits gespeichert wurde.
     // Das Ziel wird deshalb als Header übergeben. Ohne JavaScript bleibt
     // Post/Redirect/Get (HTTP 303) unverändert erhalten.
-    if (strtolower((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {
+    if (isAjaxFormPost()) {
         header('X-NetLab-Redirect: ' . $destination);
         http_response_code(204);
         exit;
@@ -88,6 +101,8 @@ function statusFor(int $deviceId, array $openIssues, ?string $lastChecked): stri
     foreach ($openIssues as $issue) {
         if ((int) $issue['device_id'] !== $deviceId)
             continue;
+        // Rein informative Professor-Notizen sind keine Übungsblocker.
+        if (in_array(trim((string) $issue['type']), ['Info', 'Hinweis'], true)) continue;
         if (preg_match('/critical|kritisch|offline|down|ausfall|nicht erreichbar|error/i', (string) $issue['type']))
             return 'critical';
         $level = 'warning';
@@ -96,13 +111,57 @@ function statusFor(int $deviceId, array $openIssues, ?string $lastChecked): stri
 }
 function statusLabel(string $status): string
 {
-    return ['critical' => 'Kritisch', 'warning' => 'Warnung', 'checked' => 'Geprüft', 'unknown' => 'Nicht geprüft'][$status] ?? 'Unbekannt';
+    return ['critical' => 'Eingriff erforderlich', 'warning' => 'Eingriff erforderlich',
+        'checked' => 'Einsatzbereit', 'unknown' => 'Nicht ausreichend geprüft'][$status] ?? 'Nicht ausreichend geprüft';
 }
 function pillClass(string $status): string
 {
-    return ['critical' => 'red-pill', 'warning' => 'amber-pill', 'checked' => 'green-pill', 'unknown' => 'neutral-pill'][$status] ?? 'neutral-pill';
+    return ['critical' => 'red-pill', 'warning' => 'red-pill', 'checked' => 'green-pill', 'unknown' => 'neutral-pill'][$status] ?? 'neutral-pill';
 }
 function issueCritical(array $issue): bool
 {
     return (bool) preg_match('/critical|kritisch|offline|down|ausfall|nicht erreichbar|error/i', (string) $issue['type']);
+}
+
+/**
+ * Zulässiges Ziel des „← Geräte“-Links. Keine fremden URLs oder lokalen
+ * Unterpfade erlauben, damit der Rückweg auch nach POST/Redirect sicher bleibt.
+ */
+function deviceReturnTarget(mixed $candidate): string
+{
+    $default = 'details.php#inventory';
+    if (!is_string($candidate) || $candidate === '' || strlen($candidate) > 700 ||
+        preg_match('/[\x00-\x1f\x7f]/', $candidate)) {
+        return $default;
+    }
+    $parts = parse_url($candidate);
+    if ($parts === false || isset($parts['scheme'], $parts['host']) ||
+        isset($parts['scheme']) || isset($parts['host']) || isset($parts['user']) ||
+        isset($parts['pass']) || isset($parts['port'])) {
+        return $default;
+    }
+    $path = $parts['path'] ?? '';
+    if (!in_array($path, ['index.php', 'details.php'], true)) return $default;
+    parse_str((string) ($parts['query'] ?? ''), $query);
+    $params = [];
+    if ($path === 'index.php') {
+        if (($query['filter'] ?? '') === 'issues') $params['filter'] = 'issues';
+        $anchor = (string) ($parts['fragment'] ?? 'racks');
+        if (!preg_match('/^(?:overview|racks|rack-[123])$/', $anchor)) $anchor = 'racks';
+    } else {
+        if (isset($query['q']) && is_string($query['q']) && strlen($query['q']) <= 160) {
+            $params['q'] = $query['q'];
+        }
+        if (in_array($query['incidents'] ?? null, ['open', 'resolved', 'all'], true)) {
+            $params['incidents'] = $query['incidents'];
+        }
+        $anchor = ($parts['fragment'] ?? '') === 'issues' ? 'issues' : 'inventory';
+    }
+    return $path . ($params ? '?' . http_build_query($params) : '') . '#' . $anchor;
+}
+
+/** Liefert den Gerätelink mit einem ausdrücklich validierten Rücksprungziel. */
+function deviceLink(int $id, string $backTarget, string $fragment = ''): string
+{
+    return 'device.php?id=' . $id . '&back=' . rawurlencode(deviceReturnTarget($backTarget)) . $fragment;
 }

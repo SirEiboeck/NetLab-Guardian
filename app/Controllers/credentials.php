@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 requireAdmin();
 
-// Zugangsdaten dürfen nur aktive Administratoren lesen, auch bei einer alten Sitzung.
 $currentAdmin = $db->siteUser((string) $_SESSION['user']);
 if (!$currentAdmin || $currentAdmin['role'] !== 'admin') {
     http_response_code(403);
@@ -13,38 +12,47 @@ if (!$currentAdmin || $currentAdmin['role'] !== 'admin') {
 $error = '';
 $editParam = (string) ($_GET['edit'] ?? '');
 $deleteParam = (string) ($_GET['delete'] ?? '');
+$editEnableParam = (string) ($_GET['edit_enable'] ?? '');
+$deleteEnableParam = (string) ($_GET['delete_enable'] ?? '');
 $editId = positiveId($editParam);
 $deleteId = positiveId($deleteParam);
-if (($editParam !== '' && $editParam !== 'new' && !$editId) || ($deleteParam !== '' && !$deleteId)) {
+$editEnableId = positiveId($editEnableParam);
+$deleteEnableId = positiveId($deleteEnableParam);
+if (($editParam !== '' && $editParam !== 'new' && !$editId) ||
+    ($deleteParam !== '' && !$deleteId) ||
+    ($editEnableParam !== '' && $editEnableParam !== 'new' && !$editEnableId) ||
+    ($deleteEnableParam !== '' && !$deleteEnableId)) {
     http_response_code(400);
     exit('Ungültige ID.');
 }
 $editing = $editId ? $db->get('credential', $editId) : null;
 $deleting = $deleteId ? $db->get('credential', $deleteId) : null;
-if (($editId && !$editing) || ($deleteId && !$deleting)) {
+$editingEnable = $editEnableId ? $db->get('enable_secret', $editEnableId) : null;
+$deletingEnable = $deleteEnableId ? $db->get('enable_secret', $deleteEnableId) : null;
+if (($editId && !$editing) || ($deleteId && !$deleting) ||
+    ($editEnableId && !$editingEnable) || ($deleteEnableId && !$deletingEnable)) {
     http_response_code(404);
-    exit('Credential nicht gefunden.');
+    exit('Eintrag nicht gefunden.');
 }
 
 $formUsername = (string) ($editing['username'] ?? '');
-$formPassword = ''; // Passwort nicht an die Oberfläche zurückgeben.
+$formPassword = (string) ($editing['pwd'] ?? '');
+$formEnableSecret = (string) ($editingEnable['secret'] ?? '');
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     checkCsrf();
     $action = (string) ($_POST['action'] ?? '');
     try {
         if ($action === 'save') {
             $id = positiveId($_POST['id'] ?? null);
-            if ($id && !$db->get('credential', $id)) {
-                throw new RuntimeException('Credential nicht gefunden.');
-            }
+            if ($id && !$db->get('credential', $id)) throw new RuntimeException('Zugang nicht gefunden.');
             if (!is_string($_POST['username'] ?? null) || !is_string($_POST['password'] ?? null)) {
-                throw new RuntimeException('Benutzername und Passwort sind erforderlich.');
+                throw new RuntimeException('Benutzername und Passwort müssen Text sein.');
             }
             $username = trim($_POST['username']);
-            // Leeres Passwort beim Bearbeiten: bisheriges Passwort unverändert lassen.
-            $password = $_POST['password'] === '' && $id ? (string) $db->get('credential', $id)['pwd'] : $_POST['password'];
+            $password = $_POST['password'];
             $formUsername = $username;
-            if ($username === '' || strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
+            $formPassword = $password;
+            if (strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
                 throw new RuntimeException('Benutzername: maximal 128 Zeichen, keine Steuerzeichen.');
             }
             if (strlen($password) > 1024 || preg_match('/[\x00-\x1f\x7f]/', $password)) {
@@ -65,12 +73,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirect('credentials.php');
         } elseif ($action === 'delete') {
             $id = positiveId($_POST['id'] ?? null);
-            if (!$id || !$db->get('credential', $id)) {
-                throw new RuntimeException('Credential nicht gefunden.');
-            }
+            if (!$id || !$db->get('credential', $id)) throw new RuntimeException('Zugang nicht gefunden.');
             $db->delete('credential', $id);
             flash('Zugangsdaten gelöscht.');
             redirect('credentials.php');
+        } elseif ($action === 'save_enable') {
+            $id = positiveId($_POST['id'] ?? null);
+            if ($id && !$db->get('enable_secret', $id)) throw new RuntimeException('Enable-Secret nicht gefunden.');
+            if (!is_string($_POST['secret'] ?? null)) throw new RuntimeException('Enable-Secret muss Text sein.');
+            $secret = $_POST['secret'];
+            $formEnableSecret = $secret;
+            if (strlen($secret) > 1024 || preg_match('/[\x00-\x1f\x7f]/', $secret)) {
+                throw new RuntimeException('Enable-Secret: maximal 1024 Zeichen, keine Steuerzeichen.');
+            }
+            foreach ($db->all('enable_secret', [], 10000) as $row) {
+                if ((int) $row['id'] !== $id && $row['secret'] === $secret) {
+                    throw new RuntimeException('Dieses Enable-Secret ist bereits gespeichert.');
+                }
+            }
+            if ($id) {
+                $db->update('enable_secret', $id, ['secret' => $secret]);
+                flash('Enable-Secret aktualisiert.');
+            } else {
+                $db->insert('enable_secret', ['secret' => $secret]);
+                flash('Enable-Secret gespeichert.');
+            }
+            redirect('credentials.php#enable-secrets');
+        } elseif ($action === 'delete_enable') {
+            $id = positiveId($_POST['id'] ?? null);
+            if (!$id || !$db->get('enable_secret', $id)) throw new RuntimeException('Enable-Secret nicht gefunden.');
+            $db->delete('enable_secret', $id);
+            flash('Enable-Secret gelöscht.');
+            redirect('credentials.php#enable-secrets');
         } else {
             throw new RuntimeException('Unbekannte Aktion.');
         }
@@ -83,5 +117,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $credentials = $db->all('credential', [], 10000);
 usort($credentials, static fn(array $a, array $b): int => strcmp($a['username'], $b['username']) ?: ((int) $a['id'] <=> (int) $b['id']));
+$enableSecrets = $db->all('enable_secret', [], 10000);
+usort($enableSecrets, static fn(array $a, array $b): int => (int) $a['id'] <=> (int) $b['id']);
 $flash = takeFlash();
 $showEditor = $editParam === 'new' || $editing !== null;
+$showEnableEditor = $editEnableParam === 'new' || $editingEnable !== null;

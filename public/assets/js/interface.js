@@ -90,6 +90,9 @@
     const postForm = (form, submitter) => {
         const data = new FormData(form);
         if (submitter?.name) data.set(submitter.name, submitter.value);
+        // Expliziter Marker: PHP erkennt AJAX auch hinter Proxys, die
+        // X-Requested-With nicht an PHP-FPM weitergeben.
+        data.set('_netlab_ajax', '1');
         return fetch(actionEndpoint(form), {
             method: 'POST', body: data, credentials: 'same-origin',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
@@ -101,7 +104,7 @@
 
     const serverError = response => {
         if (response.type === 'opaqueredirect') {
-            return new Error('Der Server benutzt noch den alten Redirect. Bitte alle Fix-Dateien aktualisieren.');
+            return new Error('Der Server hat eine Weiterleitung gesendet. Die Aktion könnte bereits verarbeitet sein. Bitte Seite aktualisieren, nicht erneut absenden.');
         }
         return new Error(`HTTP ${response.status}`);
     };
@@ -122,9 +125,23 @@
         if (submitter) submitter.textContent = 'Wird ausgeführt …';
         try {
             let response = await postForm(form, submitter);
-            if (!response.ok || response.type === 'opaqueredirect') throw serverError(response);
-
             let viewUrl = new URL(location.href);
+            if (response.type === 'opaqueredirect') {
+                // Älteres PHP bzw. eine Proxy-Weiterleitung: niemals den POST
+                // wiederholen (dieser kann schon erfolgreich gewesen sein).
+                // Das Rack über die nachweislich funktionierende URL neu laden:
+                // eine vom POST gesetzte Fehlermeldung wird damit sichtbar.
+                if (!beforeCard) throw serverError(response);
+                response = await fetch(viewUrl, {
+                    method: 'GET', credentials: 'same-origin', cache: 'no-store'
+                });
+            }
+            if (response.status === 401) {
+                const loginTarget = response.headers.get('X-NetLab-Redirect') || 'login.php';
+                location.assign(new URL(loginTarget, actionEndpoint(form)).href);
+                return;
+            }
+            if (!response.ok) throw serverError(response);
             if (response.status === 204) {
                 const redirectTarget = response.headers.get('X-NetLab-Redirect');
                 if (!redirectTarget) throw new Error('Antwort ohne Zieladresse. Bitte PHP-Dateien aktualisieren.');

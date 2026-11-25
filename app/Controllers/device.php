@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 requireLogin();
+$backTarget = deviceReturnTarget($_POST['back'] ?? $_GET['back'] ?? null);
 $isNew = !isset($_GET['id']) || (string) $_GET['id'] === '';
 $id = $isNew ? 0 : positiveId($_GET['id']);
 if (!$isNew && $id < 1) {
@@ -71,11 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'check_excluded' => (int) $exclusion,
                 ];
                 // Rack-Positionen und Ausschlüsse während paralleler Scans nicht verändern.
-                $lock = fopen(ProjectPaths::rackLock(), 'c');
-                if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
-                    if ($lock) fclose($lock);
-                    throw new RuntimeException('Ein Rack-Check läuft. Bitte nach Abschluss speichern.');
-                }
+                $lock = RackCheckLock::acquire();
                 try {
                     foreach ($db->all('device', ['removed_at' => null], 10000) as $existing) {
                         if ((int) $existing['id'] === $id) continue;
@@ -100,15 +97,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     fclose($lock);
                 }
                 flash($isNew ? 'Gerät wurde angelegt.' : 'Gerät wurde gespeichert.');
-                redirect('device.php?id=' . $id);
+                redirect(deviceLink($id, $backTarget));
 
             case 'remove_device':
                 if ($isNew) throw new RuntimeException('Gerät ist noch nicht gespeichert.');
-                $lock = fopen(ProjectPaths::rackLock(), 'c');
-                if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
-                    if ($lock) fclose($lock);
-                    throw new RuntimeException('Ein Rack-Check läuft. Bitte nach Abschluss entfernen.');
-                }
+                $lock = RackCheckLock::acquire();
                 try {
                     $db->update('device', $id, ['removed_at' => gmdate('Y-m-d H:i:s')]);
                 } finally {
@@ -116,7 +109,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     fclose($lock);
                 }
                 flash('Gerät wurde aus dem Inventar entfernt.');
-                redirect('details.php#inventory');
+                redirect($backTarget);
 
             case 'add_issue':
                 if ($isNew) throw new RuntimeException('Zuerst das Gerät speichern.');
@@ -135,7 +128,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'last_seen_at' => $now,
                 ]);
                 flash('Incident erfasst.');
-                redirect('device.php?id=' . $id . '#incidents');
+                redirect(deviceLink($id, $backTarget, '#incidents'));
 
             case 'resolve_issue':
             case 'delete_issue':
@@ -155,7 +148,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $db->resolveIssue($issueId);
                     flash('Incident als gelöst markiert.');
                 }
-                redirect('device.php?id=' . $id . '#incidents');
+                redirect(deviceLink($id, $backTarget, '#incidents'));
 
             default:
                 throw new RuntimeException('Unbekannte Aktion.');
@@ -182,4 +175,12 @@ if (!$isNew) {
     $allIssues = $openIssues = [];
     $status = 'unknown';
 }
+// Die Zuordnungstabelle enthält ausschließlich explizit mit dem Gerät verknüpfte
+// Credentials. Es werden bewusst keine globalen Testpasswörter als Zuordnung angezeigt.
+$canViewDeviceCredentials = isAdmin()
+    && (($db->siteUser((string) $_SESSION['user'])['role'] ?? null) === 'admin');
+$deviceCredentials = !$isNew && $canViewDeviceCredentials ? $db->credentialsForDevice($id) : [];
+$devicePageUrl = $isNew
+    ? 'device.php?back=' . rawurlencode($backTarget)
+    : deviceLink($id, $backTarget);
 $flash = takeFlash();

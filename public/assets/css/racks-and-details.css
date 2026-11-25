@@ -563,3 +563,43 @@ dialog {
         height: 8px
     }
 }
+
+/* Persistente Scan-Queue: Status bleibt bei Neuladen und Navigieren erhalten. */
+.scan-queue-panel{margin:14px 0 16px;padding:13px 15px;border:1px solid #416076;border-radius:10px;background:#142632;color:#c9dae7}
+.scan-queue-panel[hidden],.scan-queue-worker-warning[hidden]{display:none}
+.scan-queue-heading{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:9px}
+.scan-queue-state{font-weight:600;color:#83d6ef;font-size:.85rem}
+.scan-state-completed{color:#9fe2c3}.scan-state-failed{color:#ffb6b4}
+.scan-progress-track{height:10px;background:#0c1821;border-radius:8px;overflow:hidden;border:1px solid #344d60}
+.scan-progress-fill{height:100%;width:0;background:linear-gradient(90deg,#2387ac,#55c7d8);transition:width .3s ease}
+.scan-queue-summary{font-size:.81rem;color:#a8c1d1;margin:8px 0}
+.scan-queue-worker-warning{font-size:.85rem;color:#ffcb88;border-left:2px solid #e29c35;padding-left:8px}
+/* Die Scan-Einzelschritte sitzen direkt an vorhandenen Rack-Geräten. */
+.scan-rack-explanation{font-size:.73rem;color:#8da9b9;margin:9px 0 0;line-height:1.45}
+.rack-frame .device .scan-device-status,
+.rack-footer .scan-device-status{position:relative;z-index:2;display:inline-flex;align-items:center;gap:3px;
+  flex:0 0 auto;padding:2px 4px;border:1px solid #4b6878;border-radius:4px;
+  color:#b6d7e5;background:#213b4a;font-size:10px;line-height:1.15;white-space:nowrap;pointer-events:none}
+.rack-frame .device .scan-device-status .scan-device-status-text{font-size:10px!important}
+.scan-device-status .scan-spinner{width:9px;height:9px;border-width:1.5px}
+.scan-device-status-running{color:#addef3!important;border-color:#478bb0!important;background:#1b3a52!important}
+.scan-device-status-queued{border-style:dashed!important}
+.scan-device-status-ok{color:#90e0b8!important;border-color:#3b8062!important;background:#19382f!important}
+.scan-device-status-warning,.scan-device-status-authentication_failed,.scan-device-status-error,
+.scan-device-status-timeout,.scan-device-status-unreachable{color:#f5c48d!important;
+  border-color:#a07b46!important;background:#453724!important}
+.scan-device-status-cancelled,.scan-device-status-skipped{color:#b1bec9!important;background:#2b3640!important}
+.rack-frame .device.scan-in-progress,.rack-footer .unpositioned-device.scan-in-progress{
+  outline:2px solid #409dbc;outline-offset:-2px}
+.rack-frame .device.scan-in-queue{outline:1px dashed #4983a0;outline-offset:-2px}
+.rack-frame .device.scan-checked-ok{box-shadow:inset 2px 0 #58b68e}
+.rack-frame .device.scan-checked-problem{box-shadow:inset 2px 0 #c68a58}
+@keyframes netlab-scan-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.scan-spinner{animation:none}.scan-progress-fill{transition:none}}
+
+/* Abbruch direkt am laufenden Scan, ohne die Rack-Steuerung zu verdecken. */
+.scan-cancel-button { margin-left:auto; border:1px solid currentColor; border-radius:7px;
+  background:transparent; color:inherit; padding:5px 10px; cursor:pointer; font:inherit; }
+.scan-cancel-button:hover { background:rgba(128,128,128,.13); }
+.scan-cancel-button:disabled { opacity:.55; cursor:wait; }
+.scan-cancel-feedback { margin:5px 0; font-size:.9rem; }
