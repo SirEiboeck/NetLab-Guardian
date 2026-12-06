@@ -3,20 +3,24 @@
                         static fn(array $d): bool => $d['rack'] === $rack));
                     $rackReturnUrl = 'index.php' . ($filter === 'issues' ? '?filter=issues' : '') . '#rack-' . $rack;
                     $rackStatuses = array_column($rackDevices, 'status');
-                    $rackStatus = in_array('critical', $rackStatuses, true) ? 'critical' : (in_array('warning', $rackStatuses, true) ? 'warning' : (in_array('unknown', $rackStatuses, true) ? 'unknown' : 'checked'));
+                    $rackStatus = 'unknown';
+                    foreach (['unreachable', 'credentials', 'critical', 'warning', 'unknown', 'checked'] as $candidate) {
+                        if (in_array($candidate, $rackStatuses, true)) { $rackStatus = $candidate; break; }
+                    }
+                    usort($rackDevices, 'rackCompareDevices');
                     $rackSlots = [];
                     $rackUnpositioned = [];
                     foreach ($rackDevices as $d) {
                         if ($d['unit'] === null) {
                             $rackUnpositioned[] = $d;
                         } else {
-                            $rackSlots[$d['unit']] = $d;
+                            $rackSlots[] = $d;
                         }
                     }
                     $switches = count(array_filter($rackDevices, static fn($d) => strtolower($d['device_type']) === 'switch'));
                     $routers = count(array_filter($rackDevices, static fn($d) => strtolower($d['device_type']) === 'router'));
                     $editorJson = isAdmin()
-                        ? json_encode(rackEditableConfig($rack, $rackDevices, $checkCommands, $checkCredentialRows), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
+                        ? json_encode(rackEditableConfig($rack, $rackDevices, $checkCredentialRows), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
                         : ''; 
                     ?>
                     <article class="rack-card" id="rack-<?= $rack ?>">
@@ -46,8 +50,8 @@
                                                 <input type="hidden" name="rack" value="<?= $rack ?>">
                                                 <input type="hidden" name="mode" value="custom">
                                                 <label for="rack-json-<?= $rack ?>">JSON-Konfiguration für Rack <?= $rack ?></label>
-                                                <p>Diese Einstellungen gelten nur für den aktuellen Prüflauf.</p>
-                                                <textarea id="rack-json-<?= $rack ?>" name="settings_json" rows="13" maxlength="64000" spellcheck="false" required><?= h($editorJson) ?></textarea>
+                                                <p>Diese Einstellungen gelten nur für den aktuellen Prüflauf. Zugangsdaten stehen hier im Klartext (nur Admins). Geräte sind eine Liste; dieselbe IP darf mit verschiedenen Ports vorkommen. Ohne port gilt der Standardport.</p>
+                                                <textarea id="rack-json-<?= $rack ?>" name="settings_json" rows="13" maxlength="64000" spellcheck="false" autocomplete="off" autocapitalize="off" required><?= h($editorJson) ?></textarea>
                                                 <div class="rack-settings-buttons">
                                                     <button type="reset" class="rack-reset-button">Zurücksetzen</button>
                                                     <button type="submit" name="action" value="check" class="rack-run-button rack-run-custom">Nur Geräte prüfen</button>
@@ -102,21 +106,25 @@
                                 <?php endif; ?>
                             </div>
                         <?php endif; ?>
-                        <div class="rack-frame">
-                            <?php for ($unit = 1; $unit <= $rackDisplayUnits; ++$unit): ?>
-                                <?php if (!isset($rackSlots[$unit])): ?>
+                        <div class="rack-frame" title="Nach IP und Port sortiert; links steht die gespeicherte HE.">
+                            <?php $occupiedDisplayUnits = array_column($rackSlots, 'unit');
+                            $freeDisplayUnits = array_values(array_diff(range(1, $rackDisplayUnits), $occupiedDisplayUnits));
+                            $displayRows = array_merge($rackSlots, array_map(static fn($unit) => ['free_unit' => $unit], $freeDisplayUnits));
+                            foreach ($displayRows as $row): ?>
+                                <?php if (isset($row['free_unit'])): $unit = $row['free_unit']; ?>
                                     <div class="empty-unit"><span
                                             class="unit"><?= str_pad((string) $unit, 2, '0', STR_PAD_LEFT) ?></span><span>Frei</span>
                                     </div>
                                 <?php else:
-                                    $d = $rackSlots[$unit];
+                                    $d = $row;
+                                    $unit = $d['unit'];
                                     $isRouter = strtolower($d['device_type']) === 'router';
                                     $isExcluded = (int) ($d['check_excluded'] ?? 0) === 1; ?>
-                                    <div data-scan-ip="<?= h($d['management_ip']) ?>" class="device <?= h($d['status']) ?> <?= $isRouter ? 'router' : '' ?> <?= trim((string) $d['notes']) !== '' ? 'has-note' : '' ?> <?= $isExcluded ? 'check-excluded' : '' ?>">
+                                    <div data-scan-ip="<?= h(rackDeviceEndpoint($d)) ?>" class="device <?= h($d['status']) ?> <?= $isRouter ? 'router' : '' ?> <?= trim((string) $d['notes']) !== '' ? 'has-note' : '' ?> <?= $isExcluded ? 'check-excluded' : '' ?>">
                                         <a class="device-row-link" href="<?= h(deviceLink((int) $d['id'], $rackReturnUrl)) ?>"
-                                            aria-label="<?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?>, <?= h(statusLabel($d['status'])) ?>, Details öffnen"></a>
+                                            aria-label="<?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?>, <?= h(statusLabel($d['status'])) ?>, <?= $d['can_config'] ? 'konfigurierbar' : 'Konfigurierbarkeit nicht bestätigt' ?>, Details öffnen"></a>
                                         <span class="unit"><?= str_pad((string) $unit, 2, '0', STR_PAD_LEFT) ?></span>
-                                        <span class="device-name"><?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?></span>
+                                        <span class="device-name"><span class="device-hostname"><?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?></span><span class="rack-device-ip"><?= h(rackDeviceEndpoint($d) ?: '—') ?></span></span>
                                         <?php rackLockControl($d, $rack); ?>
                                         <?php if (isAdmin()): ?>
                                             <form class="device-queue-form" method="post" action="index.php#rack-<?= $rack ?>">
@@ -132,14 +140,14 @@
                                         <span class="ports" aria-hidden="true"><?php for ($p = 0; $p < ($isRouter ? 4 : 16); ++$p): ?><i class="port"></i><?php endfor; ?></span>
                                     </div>
                                 <?php endif; ?>
-                            <?php endfor; ?>
+                            <?php endforeach; ?>
                         </div>
                         <?php if ($rackUnpositioned): ?>
                             <div class="rack-footer">
                                 <div class="unpositioned-devices"><b>Ohne HE zugeordnet:</b>
                                     <?php foreach ($rackUnpositioned as $unpositioned): ?>
-                                        <div class="unpositioned-device <?= (int) ($unpositioned['check_excluded'] ?? 0) === 1 ? 'check-excluded' : '' ?>" data-scan-ip="<?= h($unpositioned['management_ip']) ?>">
-                                            <a href="<?= h(deviceLink((int) $unpositioned['id'], $rackReturnUrl)) ?>"><?= h($unpositioned['hostname'] ?: $unpositioned['management_ip']) ?></a>
+                                        <div class="unpositioned-device <?= (int) ($unpositioned['check_excluded'] ?? 0) === 1 ? 'check-excluded' : '' ?>" data-scan-ip="<?= h(rackDeviceEndpoint($unpositioned)) ?>">
+                                            <a href="<?= h(deviceLink((int) $unpositioned['id'], $rackReturnUrl)) ?>"><?= h($unpositioned['hostname'] ?: 'Gerät ' . $unpositioned['id']) ?> <span class="rack-device-ip"><?= h(rackDeviceEndpoint($unpositioned) ?: '—') ?></span></a>
                                             <?php rackLockControl($unpositioned, $rack); ?>
                                             <?php if (isAdmin()): ?>
                                                 <form class="device-queue-form" method="post" action="index.php#rack-<?= $rack ?>">

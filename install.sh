@@ -93,7 +93,7 @@ VENV_PY="$VENV/bin/python"
 
 as_app() { runuser -u "$APP_USER" -- "$@"; }
 as_web() { runuser -u "$WEB_USER" -- "$@"; }
-for f in schema.sql bin/user.php db_internal_api.php app/Database/db_internal_api.php app/Controllers/incident_actions.php app/Support/ProjectPaths.php public/index.php public/credentials.php app/Views/pages/credentials.php python_scripts/main.py python_scripts/device_metadata.py python_scripts/requirements.txt; do
+for f in schema.sql bin/user.php db_internal_api.php app/Database/db_internal_api.php app/Controllers/incident_actions.php app/Support/ProjectPaths.php public/index.php public/credentials.php app/Views/pages/credentials.php python_scripts/main.py python_scripts/commands.py python_scripts/command_runner.py python_scripts/network_device.py python_scripts/pool_manager.py python_scripts/requirements.txt; do
     need_file "$f"
 done
 # Der Installer kopiert keine App-Dateien. Fehlende Versionsmarkierung weist
@@ -160,7 +160,7 @@ check_install() {
     else
         echo '  FEHLER: PHP-Datenbankzugriff als Webserver-Benutzer fehlgeschlagen'; errors=1
     fi
-    if as_web test -x "$VENV_PY" && as_web "$VENV_PY" -c 'import netmiko; from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException' 2>/dev/null; then
+    if as_web test -x "$VENV_PY" && as_web "$VENV_PY" -c 'import netmiko' 2>/dev/null; then
         echo '  OK: Webserver kann die Python-.venv mit Netmiko verwenden'
     else
         echo '  FEHLER: .venv fehlt oder ist für Webserver nicht ausführbar'; errors=1
@@ -613,7 +613,7 @@ fi
     || fail 'Paketinstallation (pip) fehlgeschlagen. Internet/PyPI und Python-Version prüfen.'
 chgrp -R "$WEB_GROUP" "$VENV"
 chmod -R g+rX,g-w "$VENV"
-as_app "$VENV_PY" -c 'import netmiko; from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException' \
+as_app "$VENV_PY" -c 'import netmiko' \
     || fail 'Netmiko-Import ist fehlgeschlagen.'
 say 'Initialisiere/Migriere SQLite-Datenbank (ohne bestehende Daten zu löschen)'
 as_app php -r 'require $argv[1]; new DBInternalAPI();' "$ROOT/db_internal_api.php" \

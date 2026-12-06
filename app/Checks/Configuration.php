@@ -1,38 +1,70 @@
 <?php
 declare(strict_types=1);
 
-/** Im Browser niemals echte DB-Passwörter ausgeben. */
+require_once __DIR__ . '/../Support/DeviceEndpoint.php';
+
+/** Platzhalter für ältere JSON-Konfigurationen. */
 const RACK_DB_PASSWORD = '[aus Datenbank]';
 
-/** Editierbares JSON: globale Credentials sichtbar, DB-Passwörter als Platzhalter. */
-function rackEditableConfig(int $rack, array $rackDevices, array $commands, array $credentialRows): array
+/** Editierbares JSON für Administratoren, mit tatsächlichen Zugangsdaten. */
+function rackEditableConfig(int $rack, array $rackDevices, array $credentialRows): array
 {
     $ips = [];
+    usort($rackDevices, 'rackCompareDevices');
     foreach ($rackDevices as $device) {
         $ip = trim((string) $device['management_ip']);
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
-            $ips[$ip] = new stdClass();
+            $port = (int) ($device['management_port'] ?? 23);
+            $ips[] = (object) [$ip => $port === 23 ? new stdClass() : (object) ['port' => $port]];
         }
     }
     return [
         'credentials' => array_map(static fn(array $row): array => [
-            'id' => (int) $row['id'],
             'username' => (string) $row['username'],
-            'password' => RACK_DB_PASSWORD,
+            'password' => (string) ($row['pwd'] ?? ''),
         ], $credentialRows),
         // Der IP-Scan verwendet standardmäßig das zum Rack gehörende /24.
         // Diese Adressbereiche können vor jedem Lauf im JSON geändert werden.
         'discover' => [
             'ranges' => [['start' => "10.78.$rack.1", 'end' => "10.78.$rack.254"]],
-            'exclude' => [],
         ],
         'defaults' => [
             'port' => 23,
             'device_type' => 'cisco_ios_telnet',
-            'commands' => $commands ?: ['show version'],
         ],
-        'devices' => (object) $ips,
+        'devices' => $ips,
     ];
+}
+
+/**
+ * Normalisiert die neue Liste von Einzel-IP-Objekten sowie alte IP-Maps.
+ * Intern ist IP plus Port der eindeutige Schlüssel.
+ */
+function rackNormalizeDeviceOptions(mixed $devices, int $defaultPort = 23): array
+{
+    if (!is_array($devices) && !$devices instanceof stdClass) {
+        throw new RuntimeException('devices muss eine JSON-Liste oder ein JSON-Objekt sein.');
+    }
+    $entries = (array) $devices;
+    if (!array_is_list($entries)) {
+        $entries = array_map(static fn($ip, $options) => [$ip => $options], array_keys($entries), array_values($entries));
+    }
+    $normalized = [];
+    foreach ($entries as $entry) {
+        if (!is_array($entry) && !$entry instanceof stdClass) throw new RuntimeException('Ungültiger devices-Eintrag.');
+        $entry = (array) $entry;
+        if (count($entry) !== 1) throw new RuntimeException('Jeder devices-Eintrag benötigt genau eine IP.');
+        $ip = array_key_first($entry);
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) throw new RuntimeException('Ungültige IP unter devices.');
+        $options = $entry[$ip];
+        if ($options instanceof stdClass) $options = (array) $options;
+        $options = validCheckOptions($options, true);
+        $port = $options['port'] ?? $defaultPort;
+        $key = rackEndpoint($ip, $port);
+        if (isset($normalized[$key])) throw new RuntimeException('Doppeltes Prüfziel: ' . $key);
+        $normalized[$key] = $options;
+    }
+    return $normalized;
 }
 
 /** Nur die vom Check-Skript unterstützten JSON-Attribute erlauben. */
@@ -41,30 +73,26 @@ function validCheckOptions(mixed $options, bool $partial = false): array
     if (!is_array($options)) {
         throw new RuntimeException('Die Einstellungen müssen ein JSON-Objekt sein.');
     }
+    if (array_key_exists('Port', $options)) {
+        if (array_key_exists('port', $options)) throw new RuntimeException('port und Port nicht gleichzeitig angeben.');
+        $options['port'] = $options['Port'];
+        unset($options['Port']);
+    }
+    // Alte JSONs bleiben lesbar, können aber keine CLI-Befehle mehr auswählen.
+    unset($options['commands']);
     foreach (array_keys($options) as $key) {
-        if (!in_array($key, ['port', 'device_type', 'commands'], true)) {
+        if (!in_array($key, ['port', 'device_type'], true)) {
             throw new RuntimeException('Unbekanntes JSON-Attribut: ' . (string) $key);
         }
     }
-    if (!$partial && count($options) !== 3) {
-        throw new RuntimeException('Unter defaults sind port, device_type und commands erforderlich.');
+    if (!$partial && count($options) !== 2) {
+        throw new RuntimeException('Unter defaults sind port und device_type erforderlich.');
     }
     if (array_key_exists('port', $options) && (!is_int($options['port']) || $options['port'] < 1 || $options['port'] > 65535)) {
         throw new RuntimeException('port muss eine Zahl zwischen 1 und 65535 sein.');
     }
     if (array_key_exists('device_type', $options) && (!is_string($options['device_type']) || !preg_match('/^[a-zA-Z0-9_]{3,64}$/D', $options['device_type']))) {
         throw new RuntimeException('device_type enthält ungültige Zeichen.');
-    }
-    if (array_key_exists('commands', $options)) {
-        $commands = $options['commands'];
-        if (!is_array($commands) || !array_is_list($commands) || !$commands || count($commands) > 50) {
-            throw new RuntimeException('commands muss eine Liste mit 1 bis 50 Befehlen sein.');
-        }
-        foreach ($commands as $command) {
-            if (!is_string($command) || trim($command) === '' || strlen($command) > 256 || preg_match('/[\x00-\x1f\x7f]/', $command)) {
-                throw new RuntimeException('Ein command ist leer, zu lang oder enthält Steuerzeichen.');
-            }
-        }
     }
     return $options;
 }
@@ -132,25 +160,24 @@ function rackDiscoveryTargets(mixed $discover): array
 
 /**
  * Erstellt Prüfpläne für Rack-Geräte und zusätzliche IPs aus discover.ranges.
- * Standardzugangsdaten stammen aus SQLite; im Browser erscheinen nur Platzhalter.
+ * Standardzugangsdaten stammen aus SQLite; der Admin-Editor zeigt Klartext.
  * Alle Geräte verwenden denselben globalen Credential-Pool.
  * Mehrere Passwörter je Benutzer werden über getrennte Versuche getestet.
  */
 function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settings, bool $includeScan = true): array
 {
     if (!is_array($settings) || array_diff(array_keys($settings), ['credentials', 'defaults', 'devices', 'discover']) ||
-        !isset($settings['defaults'], $settings['devices']) || !is_array($settings['devices'])) {
-        throw new RuntimeException('Das JSON benötigt defaults und devices; credentials ist optional.');
+        !isset($settings['devices']) || !is_array($settings['devices'])) {
+        throw new RuntimeException('Das JSON benötigt devices; defaults, credentials und discover sind optional.');
     }
-    $defaults = validCheckOptions($settings['defaults']);
+    $defaults = array_replace(['port' => 23, 'device_type' => 'cisco_ios_telnet'], validCheckOptions($settings['defaults'] ?? [], true));
     $known = [];
     foreach ($rackDevices as $device) {
         $ip = trim((string) $device['management_ip']);
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
-            if (isset($known[$ip])) {
-                throw new RuntimeException('Doppelte Management-IP in diesem Rack: ' . $ip);
-            }
-            $known[$ip] = $device;
+            $key = rackDeviceEndpoint($device);
+            if (isset($known[$key])) throw new RuntimeException('Doppelter Management-Endpunkt: ' . $key);
+            $known[$key] = $device;
         }
     }
 
@@ -213,6 +240,12 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         } elseif ($password === RACK_DB_PASSWORD) {
             throw new RuntimeException('Für [aus Datenbank] ist eine gültige Credential-id erforderlich.');
         }
+        // Klartext-Einträge aus dem Editor weiterhin gespeicherten Credentials zuordnen.
+        if ($id === null) {
+            foreach ($credentialRows as $row) {
+                if ($row['username'] === $username && $row['pwd'] === $password) { $id = (int) $row['id']; break; }
+            }
+        }
         $effectiveCredentials[] = ['id' => $id, 'username' => $username, 'password' => $password, 'enable_secret' => $enableSecret];
     }
     if (!$effectiveCredentials) {
@@ -222,6 +255,21 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         $effectiveCredentials[] = ['id' => null, 'username' => '',
             'password' => '', 'enable_secret' => ''];
     }
+
+    // Zuerst echte Passwörter probieren: ein vollständig leeres Paar ist für
+    // offene Schullabor-VTYs nützlich, blockiert bei geschützter Telnet-CLI
+    // aber unter Umständen schon den ersten Loginversuch. Netmiko erkennt
+    // offene EXEC-Prompts auch mit einem nicht-leeren Testpaar.
+    $credentialsWithPassword = [];
+    $credentialsWithoutPassword = [];
+    foreach ($effectiveCredentials as $credential) {
+        if ($credential['password'] === '') {
+            $credentialsWithoutPassword[] = $credential;
+        } else {
+            $credentialsWithPassword[] = $credential;
+        }
+    }
+    $effectiveCredentials = array_merge($credentialsWithPassword, $credentialsWithoutPassword);
 
     // Alle für den Rack-Scan ausgewählten Secrets müssen in JEDEM Python-Batch
     // vorliegen. Sonst verschwinden die Enable-Passwörter beim Aufteilen nach
@@ -256,10 +304,9 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
     foreach ($db->all('device', ['removed_at' => null], 10000) as $device) {
         $ip = trim((string) $device['management_ip']);
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
-            if (isset($knownGlobally[$ip]) && (int) $knownGlobally[$ip]['id'] !== (int) $device['id']) {
-                throw new RuntimeException('Mehrere aktive Geräte haben dieselbe Management-IP: ' . $ip);
-            }
-            $knownGlobally[$ip] = $device;
+            $key = rackDeviceEndpoint($device);
+            if (isset($knownGlobally[$key])) throw new RuntimeException('Mehrere aktive Geräte haben denselben Management-Endpunkt: ' . $key);
+            $knownGlobally[$key] = $device;
         }
     }
     // Dauerhafte Ausschlüsse sind verbindlich – auch bei manuell bearbeitetem JSON
@@ -272,29 +319,25 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
     }
     $scanOnlyIps = [];
     $targetOptions = [];
-    foreach ($settings['devices'] as $ip => $options) {
-        if (!is_string($ip) || (!isset($known[$ip]) && !($includeScan && isset($scanTargets[$ip])))) {
-            throw new RuntimeException('Unter devices sind nur Rack-Geräte oder IPs aus dem angegebenen Scanbereich erlaubt.');
+    foreach (rackNormalizeDeviceOptions($settings['devices'], $defaults['port']) as $key => $options) {
+        // Explizite neue Endpunkte sind auch beim normalen Prüfen erlaubt.
+        // Geräte eines anderen Racks nicht versehentlich übernehmen.
+        if (isset($knownGlobally[$key]) && !isset($known[$key])) {
+            if ((int) ($knownGlobally[$key]['check_excluded'] ?? 0) === 1) continue;
+            throw new RuntimeException('Prüfziel gehört bereits zu einem anderen Rack: ' . $key);
         }
-        $validated = validCheckOptions($options, true);
-        if ((int) ($known[$ip]['check_excluded'] ?? 0) === 1) {
-            continue;
-        }
-        $targetOptions[$ip] = $validated;
+        if ((int) ($known[$key]['check_excluded'] ?? 0) === 1) continue;
+        $targetOptions[$key] = $options;
+        if (!isset($knownGlobally[$key])) $scanOnlyIps[$key] = true;
     }
-    // Im Scanbereich auch andere bereits inventarisierte Geräte berücksichtigen,
-    // ausgenommene Geräte jedoch niemals abfragen oder als neu registrieren.
     foreach ($scanTargets as $ip => $_) {
-        if (isset($knownGlobally[$ip]) && (int) ($knownGlobally[$ip]['check_excluded'] ?? 0) === 1) {
-            $excludedDevices[(int) $knownGlobally[$ip]['id']] = true;
+        $key = rackEndpoint($ip, $defaults['port']);
+        if (isset($knownGlobally[$key]) && (int) ($knownGlobally[$key]['check_excluded'] ?? 0) === 1) {
+            $excludedDevices[(int) $knownGlobally[$key]['id']] = true;
             continue;
         }
-        if (!isset($targetOptions[$ip])) {
-            $targetOptions[$ip] = [];
-        }
-        if (!isset($knownGlobally[$ip])) {
-            $scanOnlyIps[$ip] = true;
-        }
+        if (!isset($targetOptions[$key])) $targetOptions[$key] = [];
+        if (!isset($knownGlobally[$key])) $scanOnlyIps[$key] = true;
     }
 
     $primary = [];
@@ -304,7 +347,7 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         $byUsername = [];
         foreach ($effectiveCredentials as $credential) {
             $username = $credential['username'];
-            $entry = ['password' => $credential['password']];
+            $entry = ['password' => $credential['password'], 'id' => $credential['id']];
             if (!isset($byUsername[$username]) || !in_array($entry, $byUsername[$username], true)) {
                 $byUsername[$username][] = $entry;
             }
@@ -336,7 +379,7 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
 
 /**
  * Schneller TCP-Vortest für noch nicht inventarisierte IPs aus discover.
- * Das bestehende Python-Programm verbindet sich ausschließlich über Port 23.
+ * Die Verbindung verwendet den konfigurierten Management-Port.
  * 96 parallele, nicht blockierende Verbindungen verhindern, dass ein /24 mit
  * überwiegend unbelegten Adressen minutenlange Netmiko-Timeouts verursacht.
  * Bekannte Geräte werden NICHT vorgefiltert: Dort sind Verbindungsfehler relevant.

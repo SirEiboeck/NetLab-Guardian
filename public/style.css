@@ -1,8 +1,24 @@
 /* Zentrale Stylesheet-Datei. Reihenfolge ist wegen des Cascade-Verhaltens wichtig. */
 @import url('assets/css/foundation.css');
-@import url('assets/css/racks-and-details.css?v=20261124-rackqueue-2');
+@import url('assets/css/racks-and-details.css?v=20261127-commandlog-1');
 @import url('assets/css/admin-and-auth.css');
 @import url('assets/css/checks-and-incidents.css?v=20261125-readinessqueue-1');
 @import url('assets/css/dashboard.css');
 @import url('assets/css/ui-unified.css?v=20261125-readinessqueue-1');
 @import url('assets/css/visual-interactions.css?v=20261117-1');
+
+/* Gerätegruppen: Hardwareprobleme sind nicht automatisch Zugangsblocker. */
+.rack-gallery .rack-frame .device.warning { background: #3b3627; border-color: #8c7547; }
+.rack-gallery .rack-frame .device.credentials { background: #352e49; border-color: #9b87cb; }
+.rack-gallery .rack-frame .device.unreachable { background: #462d34; border-color: #a36570; }
+.credentials-pill { background: #352e49; color: #d7c8f6; border: 1px solid #9b87cb; }
+.donut-credentials circle, .donut-swatch.donut-credentials { stroke: #ad97dc; background: #ad97dc; }
+.donut-unreachable circle, .donut-swatch.donut-unreachable { stroke: #a34d62; background: #a34d62; }
+.readiness-links { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+.readiness-links a, .donut-legend-name a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.inventory-search { flex-wrap: wrap; }
+
+/* IP neben dem Hostnamen; Status-/Queue-Aktionen behalten ihren Platz. */
+.rack-gallery .rack-frame .device-name { display: flex; align-items: baseline; gap: 7px; }
+.rack-gallery .rack-frame .device-hostname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rack-gallery .rack-device-ip { color: #b1bec8; font-weight: 400; font-size: 10px; white-space: nowrap; flex-shrink: 0; }

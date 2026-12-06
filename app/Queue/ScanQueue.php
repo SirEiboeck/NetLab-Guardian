@@ -81,9 +81,10 @@ final class ScanQueue
         if (!is_dir($this->secretDir) || !is_writable($this->secretDir) || is_link($this->secretDir)) {
             throw new RuntimeException('Scan-Queue-Verzeichnis fehlt oder ist nicht beschreibbar. Bitte sudo bash install.sh ausführen.');
         }
-        // JSON enthält Zugangsdaten, deshalb niemals in scan_job/scan_task oder im Browser speichern.
+        // JSON enthält Zugangsdaten, deshalb niemals in scan_job/scan_task oder öffentlichen Statusantworten speichern.
         $plans = [];
         foreach ($primary as $plan) {
+            if (isset($plans[$plan['ip']])) throw new RuntimeException('Doppeltes Prüfziel in der Queue.');
             $plans[$plan['ip']] = $plan;
         }
         $payload = json_encode([
@@ -402,7 +403,9 @@ final class ScanQueue
             $rackTasksStmt = $this->pdo->prepare("SELECT t.ip,t.state,t.stage,t.message
                 FROM scan_task AS t
                 JOIN scan_job AS j ON j.id=t.job_id
-                INNER JOIN device AS d ON d.management_ip = t.ip
+                INNER JOIN device AS d ON t.ip = CASE WHEN d.management_port=23 THEN d.management_ip
+                    WHEN instr(d.management_ip, ':') > 0 THEN '[' || d.management_ip || ']:' || d.management_port
+                    ELSE d.management_ip || ':' || d.management_port END
                 WHERE j.rack=? AND d.removed_at IS NULL AND d.rack_position LIKE ?
                 AND (t.is_discovery=0 OR t.registered=1)
                 AND (j.state IN ('queued','running') OR j.id IN (

@@ -210,13 +210,22 @@ body, .login-page { background: var(--ui-bg); color: var(--ui-text); }
 .rack-gallery .rack-frame .device .scan-device-status {padding:2px 3px;max-width:76px}
 .rack-gallery .rack-frame .device .scan-device-status-text {font-size:9px!important}
 .rack-gallery .rack-footer .unpositioned-device.scan-in-progress {border-radius:4px}
-/* Zuordnungen aus device_credential in der Gerätedetail-Tabelle. */
-.detail-workspace .device-credential-list {display:flex;flex-wrap:wrap;gap:8px 15px}
-.detail-workspace .device-credential-entry {display:flex;flex-wrap:wrap;gap:6px 13px;padding:5px 8px;
-  background:#213340;border:1px solid #345063;border-radius:5px;font-size:12px;max-width:100%}
-.detail-workspace .device-credential-entry span {min-width:0;overflow-wrap:anywhere}
-.detail-workspace .device-credential-entry code {color:#d4f2f8;white-space:normal;overflow-wrap:anywhere}
+/* Schlichte Klartext-Zeile username:password:enable – ausschließlich Admin-Ansicht. */
+.detail-workspace .device-credential-list {display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.detail-workspace .device-credential-entry {font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+  color:inherit;background:transparent;border:0;padding:0;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
 
-/* Beide Incident-Schweregrade sind dieselbe Bereitschaftsstufe. */
-.rack-gallery .rack-frame .device.warning,
+/* Rack-Farbe = persistierter Gerätezustand, nicht der Queue-Status. */
+.rack-gallery .rack-frame .device.checked { background: #213c34; border-color: #4b8b73; }
+.rack-gallery .rack-frame .device.warning { background: #3b3627; border-color: #a58a50; }
+.rack-gallery .rack-frame .device.credentials { background: #393044; border-color: #947bb6; }
+.rack-gallery .rack-frame .device.unreachable,
 .rack-gallery .rack-frame .device.critical { background: #462d34; border-color: #a36570; }
+
+/* Lange Feldbezeichnungen dürfen nicht über die Credentials-Zelle laufen. */
+.detail-workspace .editable-device-table .credential-attribution-row th {
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+}
+.detail-workspace .editable-device-table .credential-attribution-row td {
+  min-width: 0; overflow-wrap: anywhere;
+}

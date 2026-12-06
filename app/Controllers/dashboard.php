@@ -5,10 +5,6 @@ declare(strict_types=1);
 require_once __DIR__ . '/../Queue/ScanQueue.php';
 $devices = $db->all('device', ['removed_at' => null], 10000);
 $checkCredentialRows = isAdmin() ? $db->all('credential', [], 10000) : [];
-$checkCommands = isAdmin()
-    ? array_values(array_map(static fn(array $row): string => (string) $row['command'], $db->all('command', [], 50)))
-    : [];
-sort($checkCommands);
 $checkNotice = isAdmin() ? ($_SESSION['rack_check_notice'] ?? null) : null;
 unset($_SESSION['rack_check_notice']);
 
@@ -45,8 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!filter_var($ip, FILTER_VALIDATE_IP)) {
                 throw new RuntimeException('Für das Gerät ist keine gültige Management-IP hinterlegt.');
             }
-            $settings = rackEditableConfig($rack, [$target], $checkCommands, $checkCredentialRows);
-            $settings['devices'] = (array) $settings['devices'];
+            $settings = rackEditableConfig($rack, [$target], $checkCredentialRows);
             [$defaults, $primary, $retries] = rackExecutionPlans($db, [$target], $settings, false);
             $jobId = (new ScanQueue())->enqueue($rack, 'check', $defaults, $primary, $retries, [], true);
             $_SESSION['rack_check_notice'] = [
@@ -89,10 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $includeScan = $action === 'scan';
             if ($mode === 'default') {
-                $settings = rackEditableConfig($rack, $rackDevices, $checkCommands, $checkCredentialRows);
-                $settings['devices'] = (array) $settings['devices'];
-                foreach ($settings['devices'] as &$options) $options = [];
-                unset($options);
+                $settings = rackEditableConfig($rack, $rackDevices, $checkCredentialRows);
             } elseif ($mode === 'custom') {
                 $raw = (string) ($_POST['settings_json'] ?? '');
                 if (strlen($raw) > 64_000) {

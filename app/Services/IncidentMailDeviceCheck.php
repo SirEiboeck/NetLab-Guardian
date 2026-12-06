@@ -48,16 +48,10 @@ final class IncidentMailDeviceCheck
                 return $summary;
             }
 
-            $commands = array_values(array_map(
-                static fn(array $row): string => (string) $row['command'],
-                $db->all('command', [], 50)
-            ));
-            sort($commands);
             $credentials = $db->all('credential', [], 10000);
             // Die vorhandene Rack-Konfiguration kann auch sämtliche bekannten
             // Geräte in einem Lauf planen, unabhängig von ihrer Rack-Position.
-            $settings = rackEditableConfig(1, $devices, $commands, $credentials);
-            $settings['devices'] = array_fill_keys(array_keys((array) $settings['devices']), []);
+            $settings = rackEditableConfig(1, $devices, $credentials);
             [$defaults, $plans, $retries] = rackExecutionPlans($db, $devices, $settings, false);
             if (count($plans) !== $eligible) {
                 throw new RuntimeException('Nicht alle bekannten, freigegebenen Geräte konnten für den Check eingeplant werden.');

@@ -7,17 +7,27 @@ CREATE TABLE device (
     model TEXT,
     serial_number TEXT UNIQUE,
     firmware TEXT,
+    license_name TEXT,
+    license_type TEXT,
+    license_state TEXT,
+    license_validity TEXT,
+    software_feature_set TEXT,
     discovered_hostname TEXT,
     os_family TEXT,
     uptime TEXT,
     software_image TEXT,
     last_discovered_at TEXT,
     management_ip TEXT,
+    management_port INTEGER NOT NULL DEFAULT 23 CHECK (management_port BETWEEN 1 AND 65535),
     rack_position TEXT,
     notes TEXT,
     first_seen TEXT NOT NULL DEFAULT (datetime('now')),
     removed_at TEXT,
     last_checked_at TEXT,
+    last_command_log TEXT,
+    last_command_log_at TEXT,
+    last_enable_secret_id INTEGER,
+    last_authentication_method TEXT,
     check_excluded INTEGER NOT NULL DEFAULT 0 CHECK (check_excluded IN (0, 1)),
     CHECK (removed_at IS NULL OR removed_at >= first_seen)
 );
@@ -60,6 +70,7 @@ CREATE TABLE recipient (
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 
+-- Legacy-Tabelle für bestehende Schnittstellen; keine Quelle der Scanbefehle mehr.
 CREATE TABLE command (
     command TEXT PRIMARY KEY
 );

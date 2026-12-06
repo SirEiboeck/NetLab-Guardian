@@ -603,3 +603,28 @@ dialog {
 .scan-cancel-button:hover { background:rgba(128,128,128,.13); }
 .scan-cancel-button:disabled { opacity:.55; cursor:wait; }
 .scan-cancel-feedback { margin:5px 0; font-size:.9rem; }
+
+/* Letzter Befehlsscan eines Geräts: Statusanzeige, keine interaktive Shell. */
+.device-commands-panel .section-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.device-commands-heading p{margin:5px 0 0;color:#91acbd;font-size:.81rem}
+.device-command-console{background:#0b141c;border:1px solid #2c4354;border-radius:10px;
+  color:#d5e5ee;padding:16px 18px;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;
+  max-height:460px;overflow:auto;overscroll-behavior:contain}
+.device-command-entry{padding:9px 0;border-bottom:1px solid rgba(135,167,186,.14)}
+.device-command-entry:first-child{padding-top:0}.device-command-entry:last-child{border-bottom:0;padding-bottom:0}
+.device-command-input{color:#d8eefa;white-space:pre-wrap;overflow-wrap:anywhere}
+.device-command-result{display:flex;align-items:baseline;gap:9px;margin:2px 0 0 17px;color:#b9ccd8;flex-wrap:wrap}
+.device-command-result small{font:inherit;font-size:.86em;color:#789aac}
+.device-command-dot{display:inline-block;width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#aab8c5}
+.device-command-result.state-success{color:#76d6a8}.device-command-result.state-success .device-command-dot{background:#76d6a8}
+.device-command-result.state-unrecognised,.device-command-result.state-not_parsable,.device-command-result.state-no_output{color:#ecc27f}
+.device-command-result.state-unrecognised .device-command-dot,.device-command-result.state-not_parsable .device-command-dot,
+.device-command-result.state-no_output .device-command-dot{background:#ecc27f}
+.device-command-result.state-failed,.device-command-result.state-access_denied,.device-command-result.state-findings{color:#f09494}
+.device-command-result.state-failed .device-command-dot,.device-command-result.state-access_denied .device-command-dot,
+.device-command-result.state-findings .device-command-dot{background:#f09494}
+.device-command-empty{margin:0;color:#91acbd;font-size:.9em}
+
+/* Fehlende optionale Cisco-Befehle sind kein Geräteproblem. */
+.device-command-result.state-skipped{color:#92aab9}
+.device-command-result.state-skipped .device-command-dot{background:#92aab9}

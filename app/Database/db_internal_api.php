@@ -82,11 +82,21 @@ final class DBInternalAPI
         $addedLastSeen = false;
         foreach ([
             ['device', 'check_excluded', 'INTEGER NOT NULL DEFAULT 0 CHECK (check_excluded IN (0, 1))'],
+            ['device', 'management_port', 'INTEGER NOT NULL DEFAULT 23 CHECK (management_port BETWEEN 1 AND 65535)'],
             ['device', 'discovered_hostname', 'TEXT'],
+            ['device', 'license_name', 'TEXT'],
+            ['device', 'license_type', 'TEXT'],
+            ['device', 'license_state', 'TEXT'],
+            ['device', 'license_validity', 'TEXT'],
+            ['device', 'software_feature_set', 'TEXT'],
             ['device', 'os_family', 'TEXT'],
             ['device', 'uptime', 'TEXT'],
             ['device', 'software_image', 'TEXT'],
             ['device', 'last_discovered_at', 'TEXT'],
+            ['device', 'last_command_log', 'TEXT'],
+            ['device', 'last_command_log_at', 'TEXT'],
+            ['device', 'last_enable_secret_id', 'INTEGER'],
+            ['device', 'last_authentication_method', 'TEXT'],
             ['issue', 'source_key', 'TEXT'],
             ['issue', 'last_seen_at', 'TEXT'],
         ] as [$table, $column, $definition]) {
@@ -220,6 +230,50 @@ final class DBInternalAPI
         return $stmt->rowCount() > 0;
     }
 
+    /** Identitätswechsel atomar: Altgerät archivieren, Historie nicht übertragen. */
+    public function identifyDevice(int $id, string $serial): array
+    {
+        $this->db->beginTransaction();
+        try {
+            // Schreibsperre vor dem Lesen: parallele Worker dürfen dieselbe Seriennummer nicht doppelt vergeben.
+            $this->db->prepare('UPDATE device SET id=id WHERE id=?')->execute([$id]);
+            $old = $this->get('device', $id);
+            if (!$old || $old['removed_at'] !== null) throw new RuntimeException('Gerät wurde inzwischen entfernt.');
+            $previous = trim((string) $old['serial_number']);
+            if ($previous !== '' && strcasecmp($previous, $serial) === 0) {
+                $this->db->commit();
+                return ['id' => $id, 'changed' => false, 'conflict' => false];
+            }
+            $query = $this->db->prepare('SELECT * FROM device WHERE serial_number = ? COLLATE NOCASE AND id <> ? ORDER BY removed_at IS NULL DESC, id LIMIT 1');
+            $query->execute([$serial, $id]);
+            $existing = $query->fetch();
+            if ($existing && $existing['removed_at'] === null) {
+                $this->db->commit();
+                return ['id' => $id, 'changed' => false, 'conflict' => true];
+            }
+            if ($previous === '' && !$existing) {
+                $this->update('device', $id, ['serial_number' => $serial]);
+                $this->db->commit();
+                return ['id' => $id, 'changed' => false, 'conflict' => false];
+            }
+            $this->update('device', $id, ['removed_at' => gmdate('Y-m-d H:i:s')]);
+            $location = ['management_ip' => $old['management_ip'], 'management_port' => $old['management_port'],
+                'rack_position' => $old['rack_position'], 'removed_at' => null];
+            if ($existing) {
+                $newId = (int) $existing['id'];
+                $this->update('device', $newId, $location);
+            } else {
+                $newId = (int) $this->insert('device', $location + ['serial_number' => $serial,
+                    'hostname' => 'Scan-' . str_replace('.', '-', (string) $old['management_ip']), 'device_type' => 'Unbekannt']);
+            }
+            $this->db->commit();
+            return ['id' => $newId, 'changed' => true, 'conflict' => false];
+        } catch (Throwable $error) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            throw $error;
+        }
+    }
+
     /** Löscht Datensatz per ID. Fremdschlüssel-Regeln gelten weiterhin. */
     public function delete(string $table, int|string $id): bool
     {
@@ -242,13 +296,37 @@ final class DBInternalAPI
         return $stmt->fetchAll();
     }
 
+    /** Nur ein beim letzten Scan bestätigtes Credential zuordnen.
+     * Ein erneuter erfolgreicher Login ersetzt ältere automatische Zuordnungen.
+     */
+    public function replaceDeviceCredentials(int $deviceId, array $credentialIds): void
+    {
+        if ($deviceId < 1) throw new InvalidArgumentException('Ungültiges Gerät.');
+        $ids = array_values(array_unique(array_filter($credentialIds,
+            static fn($id): bool => is_int($id) && $id > 0)));
+        $this->db->beginTransaction();
+        try {
+            $delete = $this->db->prepare('DELETE FROM device_credential WHERE device_id = ?');
+            $delete->execute([$deviceId]);
+            $insert = $this->db->prepare('INSERT INTO device_credential (device_id, credential_id) VALUES (?, ?)');
+            foreach ($ids as $credentialId) {
+                $insert->execute([$deviceId, $credentialId]);
+            }
+            $this->db->commit();
+        } catch (Throwable $error) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            throw $error;
+        }
+    }
+
     public function activeDevices(): array
     {
         return $this->all('device', ['removed_at' => null]);
     }
-    public function openIssues(): array
+    public function openIssues(int $limit = 10000): array
     {
-        return $this->all('issue', ['resolved_at' => null]);
+        $limit = max(1, min(10000, $limit));
+        return $this->db->query('SELECT i.* FROM issue i JOIN device d ON d.id=i.device_id WHERE i.resolved_at IS NULL AND d.removed_at IS NULL ORDER BY i.id LIMIT ' . $limit)->fetchAll();
     }
 
     public function resolveIssue(int $id): bool
@@ -272,7 +350,7 @@ final class DBInternalAPI
      * $desired: [source_key => ['type' => ..., 'description' => ...]]
      * $outcome stammt aus rackCheckOutcome() und ist bereits validiert.
      */
-    public function syncPythonIssues(int $deviceId, array $desired, array $outcome): void
+    public function syncPythonIssues(int $deviceId, array $desired, array $outcome, array $deviceUpdates = [], ?array $credentialIds = null): void
     {
         if ($deviceId < 1) {
             throw new InvalidArgumentException('Ungültige Geräte-ID.');
@@ -289,6 +367,7 @@ final class DBInternalAPI
         $structured = ($outcome['structured'] ?? false) === true;
         $evaluated = array_fill_keys($outcome['evaluated'] ?? [], true);
         $skipped = array_fill_keys($outcome['skipped'] ?? [], true);
+        $completed = array_fill_keys($outcome['completed'] ?? [], true);
         $failed = [];
         $cliErrorCodes = ['access_denied', 'cli_error', 'invalid_output', 'unsupported_command', 'execution_failed'];
         $hasCommandResult = false;
@@ -308,6 +387,15 @@ final class DBInternalAPI
 
         $this->db->beginTransaction();
         try {
+            // Erst Schreibsperre erwerben: ein SELECT vor dem ersten UPDATE
+            // kann bei parallelen SQLite-Scans sofort mit SQLITE_BUSY scheitern.
+            $this->db->prepare("UPDATE device SET last_checked_at = datetime('now') WHERE id = ?")->execute([$deviceId]);
+            if ($deviceUpdates) $this->update('device', $deviceId, $deviceUpdates);
+            if ($credentialIds !== null) {
+                $this->db->prepare('DELETE FROM device_credential WHERE device_id = ?')->execute([$deviceId]);
+                $insertCredential = $this->db->prepare('INSERT INTO device_credential (device_id, credential_id) SELECT ?, id FROM credential WHERE id = ?');
+                foreach ($credentialIds as $credentialId) $insertCredential->execute([$deviceId, $credentialId]);
+            }
             $select = $this->db->prepare('SELECT * FROM issue WHERE device_id = ? AND resolved_at IS NULL');
             $select->execute([$deviceId]);
             $existing = $select->fetchAll();
@@ -349,11 +437,22 @@ final class DBInternalAPI
                     // Ein Systemfehler ist durch einen auswertbaren Check oder
                     // eine konkrete CLI-Meldung ersetzt, nicht durch Timeout.
                     $mayResolve = $structured && ($evaluated || $hasCommandResult);
+                } elseif ($command === 'show inventory' &&
+                    str_starts_with($code, 'inventory_fault.') &&
+                    $structured && isset($skipped['show inventory']) &&
+                    preg_match('~^show inventory: Unbekanntes Bauteil\s*[–-]\s*\d+(?:\s+\d+){2,}.*\bCritical\s+Bkgnd\b~iu',
+                        (string) $old['description'])) {
+                    // Einmalige Korrektur für alte Fehlalarme: Die frühere
+                    // Inventory-Regel hat Cisco-CPU-Prozesszeilen wie
+                    // '47 ... Critical Bkgnd' als Hardwarefehler ausgegeben.
+                    // Andere, ungeprüfte Hardwarebefunde bleiben bestehen.
+                    $mayResolve = true;
                 } elseif (isset($evaluated[$command])) {
                     $mayResolve = true;
-                } elseif ($code === 'unsupported_command' && isset($skipped[$command])) {
-                    // Früher als Defekt gewerteter, modellabhängig ungültiger
-                    // Befehl wird entfernt. Andere offene Befunde bleiben!
+                } elseif ((isset($skipped[$command]) || isset($completed[$command])) && in_array($code, $cliErrorCodes, true)) {
+                    // Kompatibilitäts- und CLI-Fehlermeldungen alter Scans sind
+                    // keine Hardwaredefekte. Bei optionalen Befehlen wegräumen;
+                    // ein alter Hardwarebefund bleibt dagegen offen.
                     $mayResolve = true;
                 } elseif (isset($failed[$command]) && in_array($code, $cliErrorCodes, true)) {
                     // CLI-Fehler wird durch einen neuen CLI-Fehler abgelöst,
@@ -378,8 +477,6 @@ final class DBInternalAPI
                     $insert->execute([$deviceId, $key, $fields['type'], $fields['description']]);
                 }
             }
-            $checked = $this->db->prepare("UPDATE device SET last_checked_at = datetime('now') WHERE id = ?");
-            $checked->execute([$deviceId]);
             $this->db->commit();
         } catch (Throwable $error) {
             if ($this->db->inTransaction()) {
@@ -396,12 +493,12 @@ final class DBInternalAPI
             throw new InvalidArgumentException('Ungültiger Incident-Filter.');
         }
         $where = match ($filter) {
-            'open' => ' WHERE i.resolved_at IS NULL',
+            'open' => ' WHERE i.resolved_at IS NULL AND d.removed_at IS NULL',
             'resolved' => ' WHERE i.resolved_at IS NOT NULL',
             default => '',
         };
         $limit = max(1, min($limit, 500));
-        return $this->db->query('SELECT i.*, d.hostname AS device_name, d.management_ip AS device_ip
+        return $this->db->query('SELECT i.*, d.hostname AS device_name, d.management_ip AS device_ip, d.management_port AS device_port, d.removed_at AS device_removed_at
             FROM issue i JOIN device d ON d.id = i.device_id' . $where . '
             ORDER BY COALESCE(i.resolved_at, i.last_seen_at, i.detected_at) DESC, i.id DESC
             LIMIT ' . $limit)->fetchAll();
@@ -411,9 +508,9 @@ final class DBInternalAPI
     {
         $row = $this->db->query('SELECT
             COUNT(*) AS total,
-            SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END) AS open,
-            SUM(CASE WHEN resolved_at IS NOT NULL THEN 1 ELSE 0 END) AS resolved
-            FROM issue')->fetch();
+            SUM(CASE WHEN i.resolved_at IS NULL AND d.removed_at IS NULL THEN 1 ELSE 0 END) AS open,
+            SUM(CASE WHEN i.resolved_at IS NOT NULL THEN 1 ELSE 0 END) AS resolved
+            FROM issue i JOIN device d ON d.id=i.device_id')->fetch();
         return ['all' => (int) $row['total'], 'open' => (int) $row['open'],
             'resolved' => (int) $row['resolved']];
     }

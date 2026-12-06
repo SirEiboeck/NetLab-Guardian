@@ -2,8 +2,8 @@
     'use strict';
     const labels = {
         queued: 'Wartet', running: 'Läuft', completed: 'Abgeschlossen',
-        failed: 'Fehler', cancelled: 'Abgebrochen', ok: 'Einsatzbereit', warning: 'Problem',
-        authentication_failed: 'Benutzername oder Passwort falsch',
+        failed: 'Fehler', cancelled: 'Abgebrochen', ok: 'Ohne bekannten Befund', warning: 'Befund / Prüffehler',
+        authentication_failed: 'Anmeldung nicht bestätigt',
         error: 'Fehler', timeout: 'Timeout', unreachable: 'Nicht erreichbar',
         skipped: 'Übersprungen'
     };
@@ -43,7 +43,7 @@
         const rackTasks = new Map((job.rack_tasks || []).map(task => [task.ip, task]));
         const shortLabels = {
             queued: 'Wartet', running: 'Prüft', ok: 'OK', warning: 'Problem',
-            authentication_failed: 'Login', error: 'Fehler', timeout: 'Zeitlimit',
+            authentication_failed: 'Login', error: 'Scanfehler', timeout: 'Zeitlimit',
             unreachable: 'Offline', skipped: 'Überspr.', cancelled: 'Stopp'
         };
         card?.querySelectorAll('.device[data-scan-ip], .unpositioned-device[data-scan-ip]').forEach(row => {
@@ -56,7 +56,8 @@
             }
             if (task.state === 'running') row.classList.add('scan-in-progress');
             else if (task.state === 'queued') row.classList.add('scan-in-queue');
-            else row.classList.add(task.state === 'ok' ? 'scan-checked-ok' : 'scan-checked-problem');
+            else if (task.state === 'ok') row.classList.add('scan-checked-ok');
+            else if (!['skipped', 'cancelled'].includes(task.state)) row.classList.add('scan-checked-problem');
             const status = element('span', `scan-device-status scan-device-status-${task.state}`);
             const description = task.state === 'running' ? (task.stage || 'Gerät wird geprüft')
                 : (task.message || labels[task.state] || task.state);
@@ -132,7 +133,7 @@
             const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
             if (!doc.querySelector('#racks')) return false;
             // Auch die Gerätezahlen im Dashboard unmittelbar aktualisieren.
-            for (const selector of ['#status-overview .donut-grid', '#racks .panel-heading']) {
+            for (const selector of ['#status-overview .readiness-links', '#status-overview .donut-grid', '#racks .panel-heading']) {
                 const original = document.querySelector(selector);
                 const fresh = doc.querySelector(selector);
                 if (original && fresh) original.replaceWith(document.importNode(fresh, true));
@@ -144,6 +145,12 @@
                 const oldStatus = original.querySelector('.rack-heading-title .pill');
                 const freshStatus = fresh.querySelector('.rack-heading-title .pill');
                 if (oldStatus && freshStatus) oldStatus.replaceWith(document.importNode(freshStatus, true));
+                const oldEditor = original.querySelector('textarea[name=settings_json]');
+                const freshEditor = fresh.querySelector('textarea[name=settings_json]');
+                if (oldEditor && freshEditor && oldEditor.value === oldEditor.defaultValue && document.activeElement !== oldEditor) {
+                    oldEditor.defaultValue = freshEditor.defaultValue;
+                    oldEditor.value = freshEditor.value;
+                }
                 const oldFrame = original.querySelector('.rack-frame');
                 const freshFrame = fresh.querySelector('.rack-frame');
                 if (oldFrame && freshFrame) oldFrame.replaceWith(document.importNode(freshFrame, true));

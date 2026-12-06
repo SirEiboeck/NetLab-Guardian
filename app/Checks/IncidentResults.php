@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../Support/DeviceEndpoint.php';
 
 function rackIssueText(string $text, array $passwords, int $limit = 1600): string
 {
@@ -46,10 +47,10 @@ function rackCheckOutcome(mixed $response, array $passwords): array
         $status = $status[0] ?? null;
     }
     if (in_array($status, ['unreachable', 'authentication_failed'], true)) {
-        $title = $status === 'unreachable' ? 'Gerät nicht erreichbar' : 'Anmeldung fehlgeschlagen';
+        $title = $status === 'unreachable' ? 'Gerät nicht erreichbar' : 'Anmeldung nicht bestätigt';
         $detail = $status === 'unreachable'
             ? 'Das Gerät war beim Netzwerkcheck nicht erreichbar.'
-            : 'Benutzername oder Passwort wurde abgelehnt. Bitte die Zugangsdaten prüfen.';
+            : 'Kein bestätigter Cisco-EXEC-Prompt. Das kann an abgewiesenen Zugangsdaten oder einem unbekannten Telnet-Login-Dialog liegen.';
         return [
             'status' => $status,
             'issues' => [$issue('_transport', $status, $title, $detail)],
@@ -93,6 +94,17 @@ function rackCheckOutcome(mixed $response, array $passwords): array
             }
             $skipped[strtolower(implode(' ', preg_split('/\s+/', trim($command))))] = true;
         }
+        $rawCompleted = $response['completed_commands'] ?? [];
+        if (!is_array($rawCompleted) || !array_is_list($rawCompleted) || count($rawCompleted) > 100) {
+            return $invalid('invalid_issues', 'Ungültige Liste abgeschlossener Prüfungen.');
+        }
+        $completed = [];
+        foreach ($rawCompleted as $command) {
+            if (!is_string($command) || trim($command) === '' || strlen($command) > 256) {
+                return $invalid('invalid_issues', 'Ungültiger abgeschlossener Befehl.');
+            }
+            $completed[] = strtolower(implode(' ', preg_split('/\s+/', trim($command))));
+        }
         $issues = [];
         foreach ($rawIssues as $row) {
             if (!is_array($row) || !isset($row['code'], $row['command'], $row['message']) ||
@@ -118,6 +130,7 @@ function rackCheckOutcome(mixed $response, array $passwords): array
             'issues' => $issues,
             'evaluated' => array_keys($evaluated),
             'skipped' => array_keys($skipped),
+            'completed' => array_values(array_unique($completed)),
             'structured' => true,
             'valid_response' => true,
         ];
@@ -195,7 +208,9 @@ function rackSaveDiscoveredMetadata(DBInternalAPI $db, int $id, array $device, m
     $limits = [
         'hostname' => 80, 'model' => 120, 'firmware' => 120,
         'serial_number' => 120, 'os_family' => 100,
-        'uptime' => 180, 'software_image' => 250,
+        'uptime' => 180, 'software_image' => 250, 'software_feature_set' => 120,
+        'license_name' => 120, 'license_type' => 120,
+        'license_state' => 120, 'license_validity' => 120,
     ];
     $updates = [];
     foreach ($limits as $key => $limit) {
@@ -206,21 +221,25 @@ function rackSaveDiscoveredMetadata(DBInternalAPI $db, int $id, array $device, m
         if ($key === 'hostname') {
             if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/D', $value)) continue;
             $updates['discovered_hostname'] = $value;
-            // Manuell gesetzte Gerätenamen nicht ungefragt überschreiben.
-            $name = trim((string) ($device['hostname'] ?? ''));
-            if ($name === '' || str_starts_with($name, 'Scan-')) {
-                $updates['hostname'] = $value;
-            }
+            // Der vom Cisco-Gerät bestätigte Hostname ist beim Check die
+            // aktuelle Wahrheit – auch bei bereits erfassten Geräten. Bisher
+            // wurden lediglich leere und Scan-Placeholder überschrieben.
+            // Keine Änderung bei Login-/Transportfehlern: diese Routine wird
+            // nur für gültige CLI-Inventarisierungsergebnisse aufgerufen.
+            $updates['hostname'] = $value;
         } elseif ($key === 'serial_number') {
             // UNIQUE-Constraint: Bei einem Konflikt nicht den ganzen Check verwerfen.
             $assigned = $db->all('device', ['serial_number' => $value], 1);
-            if (!$assigned || (int) $assigned[0]['id'] === $id) {
+            if ((trim((string) ($device['serial_number'] ?? '')) === '' || strcasecmp((string) $device['serial_number'], $value) === 0) && (!$assigned || (int) $assigned[0]['id'] === $id)) {
                 $updates[$key] = $value;
             }
         } else {
             $updates[$key] = $value;
         }
     }
+    // Bei einem nachgewiesenen Image-Wechsel keine alte Feature-Set-Angabe behalten.
+    if (isset($updates['software_image']) && $updates['software_image'] !== ($device['software_image'] ?? null)
+        && !isset($updates['software_feature_set'])) $updates['software_feature_set'] = null;
     // Die Geräteklasse (Switch/Router/Sonstiges) wird bei einem eindeutig
     // erkannten Modell übernommen; bei unklarer Ausgabe vorhandenen Wert behalten.
     if (in_array($metadata['device_type'] ?? null, ['Switch', 'Router', 'Sonstiges'], true)
@@ -245,8 +264,8 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
     // Benutzerdefinierte discover.ranges dürfen von 10.78.<rack>.0/24
     // abweichen. Entscheidend ist die validierte IPv4-Zieladresse und
     // das gewählte Rack, nicht das zufällige Adressschema des Testlabors.
-    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ||
-        $rack < 1 || $rack > 3) {
+    [$address, $port] = rackEndpointParts($ip);
+    if ($rack < 1 || $rack > 3) {
         throw new InvalidArgumentException('Ungültige IPv4-Adresse oder Rack für vorläufige Registrierung.');
     }
     $path = ProjectPaths::storage() . '/scan_registration.lock';
@@ -261,7 +280,7 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
         $devices = $db->all('device', ['removed_at' => null], 10000);
         $occupied = [];
         foreach ($devices as $device) {
-            if (trim((string) $device['management_ip']) === $ip) return false;
+            if (rackDeviceEndpoint($device) === $ip) return false;
             [$deviceRack, $unit] = rackScanPosition($device['rack_position'] ?? null);
             if ($deviceRack === $rack && $unit !== null) $occupied[$unit] = true;
         }
@@ -276,7 +295,8 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
         $db->insert('device', [
             'hostname' => 'Scan-' . str_replace('.', '-', $ip),
             'device_type' => 'Unbekannt',
-            'management_ip' => $ip,
+            'management_ip' => rackEndpointParts($ip)[0],
+            'management_port' => rackEndpointParts($ip)[1],
             'rack_position' => $position,
             'notes' => 'IP-Scan: TCP-Port erreichbar. Anmeldung/CLI noch nicht bestätigt; '
                 . 'Gerätetyp und ' . ($unit === null ? 'HE' : 'vorläufige HE') . ' bitte prüfen.',
@@ -313,7 +333,7 @@ function saveRackCheckResults(
     foreach ($knownDevices as $device) {
         $ip = trim((string) $device['management_ip']);
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
-            $devicesByIp[$ip] = $device;
+            $devicesByIp[rackDeviceEndpoint($device)] = $device;
         }
         [$deviceRack, $unit] = rackScanPosition($device['rack_position'] ?? null);
         if ($deviceRack === $rack && $unit !== null) {
@@ -394,13 +414,14 @@ function saveRackCheckResults(
             $deviceId = (int) $db->insert('device', [
                 'hostname' => $hostname,
                 'device_type' => 'Unbekannt',
-                'management_ip' => $ip,
+                'management_ip' => rackEndpointParts($ip)[0],
+                'management_port' => rackEndpointParts($ip)[1],
                 'rack_position' => $position,
                 'notes' => $unit === null
                     ? 'Automatisch per IP-Scan erkannt. Keine freie HE; Position und Gerätetyp bitte manuell zuweisen.'
                     : 'Automatisch per IP-Scan erkannt. HE vorläufig zugeordnet; Position und Gerätetyp bitte prüfen.',
             ]);
-            $device = ['id' => $deviceId, 'hostname' => $hostname, 'management_ip' => $ip];
+            $device = $db->get('device', $deviceId);
             $devicesByIp[$ip] = $device;
             $registered[] = ['id' => $deviceId, 'ip' => $ip, 'position' => $position];
         }
@@ -411,9 +432,141 @@ function saveRackCheckResults(
             && in_array($status, ['ok', 'error'], true)
             && $outcome['valid_response']
             && is_array($results[$ip]['metadata'] ?? null)) {
-            rackSaveDiscoveredMetadata($db, $deviceId, $device, $results[$ip]['metadata'], $passwords);
+            $metadata = $results[$ip]['metadata'];
+            $serial = $metadata['serial_number'] ?? null;
+            // Keine leeren, Platzhalter- oder virtuellen Null-Seriennummern als Identität verwenden.
+            $validSerial = is_string($serial) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.\/-]{3,119}$/D', trim($serial))
+                && !preg_match('/^(?:0+|F{4,}|N\/A|NONE|UNKNOWN|UNDEFINED|NOT[-_]?AVAILABLE|NOLICENSE|1234567890)$/iD', trim($serial))
+                && rackIssueText(trim($serial), $passwords, 120) === trim($serial);
+            unset($metadata['serial_number']);
+            if ($validSerial && ($results[$ip]['cli_accessible'] ?? $results[$ip]['authenticated'] ?? false) === true) {
+                $identity = $db->identifyDevice($deviceId, trim($serial));
+                if ($identity['conflict']) {
+                    // Bei doppelten (z.B. simulierten) Seriennummern niemals ein anderes aktives Gerät umziehen.
+                    $outcome['issues'][] = ['command' => '_system', 'code' => 'duplicate_serial',
+                        'message' => 'Seriennummer bereits einem aktiven Gerät zugeordnet',
+                        'details' => 'Ausgelesene Seriennummer: ' . trim($serial) . '. Geräteidentität konnte nicht eindeutig zugeordnet werden.'];
+                    $status = 'error';
+                    $outcome['status'] = 'error';
+                    $metadata = []; // kein fremdes Inventar überschreiben
+                } elseif ($identity['changed']) {
+                    $deviceId = $identity['id'];
+                    $device = $db->get('device', $deviceId);
+                    $registered[] = ['id' => $deviceId, 'ip' => $ip, 'position' => $device['rack_position']];
+                }
+            }
+            rackSaveDiscoveredMetadata($db, $deviceId, $device, $metadata, $passwords);
             $device = $db->get('device', $deviceId) ?? $device;
             $devicesByIp[$ip] = $device;
+        }
+        // Das Protokoll enthält ausschließlich Befehl, vordefinierten Status
+        // und einen kurzen Hinweis – niemals komplette CLI-/Login-Ausgaben.
+        // Bei jedem neuen Ergebnis wird das Protokoll des Geräts ersetzt.
+        $rawResult = $results[$ip] ?? [];
+        if (!is_array($rawResult)) $rawResult = [];
+        $deviceUpdates = [];
+        $credentialIds = null;
+        if (is_array($rawResult)) {
+            $allowedStatuses = [
+                'success' => true, 'unrecognised' => true, 'not_parsable' => true,
+                'no_output' => true, 'access_denied' => true, 'failed' => true,
+                'findings' => true, 'skipped' => true,
+            ];
+            $commandLog = [];
+            $rawLog = $outcome['valid_response'] ? ($rawResult['command_results'] ?? []) : [];
+            if (is_array($rawLog) && array_is_list($rawLog)) {
+                foreach (array_slice($rawLog, 0, 80) as $entry) {
+                    if (!is_array($entry) || !is_string($entry['command'] ?? null) ||
+                        !is_string($entry['status'] ?? null) ||
+                        !isset($allowedStatuses[$entry['status']]) ||
+                        !is_string($entry['detail'] ?? null)) continue;
+                    $command = rackIssueText($entry['command'], $passwords, 256);
+                    if ($command === '') continue;
+                    $commandLog[] = [
+                        'command' => $command,
+                        'status' => $entry['status'],
+                        'detail' => rackIssueText($entry['detail'], $passwords, 160),
+                        'optional' => ($entry['optional'] ?? false) === true,
+                    ];
+                }
+            }
+            if (!$commandLog && in_array($status, ['error', 'unreachable', 'authentication_failed'], true)) {
+                $commandLog[] = [
+                    'command' => 'Verbindung / Anmeldung',
+                    'status' => 'failed',
+                    'detail' => match ($status) {
+                        'authentication_failed' => 'Anmeldung nicht bestätigt' .
+                            (isset($rawResult['login_attempts']) && (int) $rawResult['login_attempts'] > 0
+                                ? ' (' . min(100, (int) $rawResult['login_attempts']) . ' Zugangsversuche)' : '') .
+                            '; kein Cisco-EXEC-Prompt erreicht',
+                        'unreachable' => 'Gerät nicht erreichbar; keine CLI-Befehle ausgeführt',
+                        default => rackIssueText((string) ($outcome['issues'][0]['details'] ?? 'CLI-Prüfung nicht abgeschlossen'), $passwords, 160),
+                    },
+                ];
+            }
+            $deviceUpdates = [
+                'last_command_log' => json_encode($commandLog, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                'last_command_log_at' => gmdate('Y-m-d H:i:s'),
+                'last_authentication_method' => null,
+            ];
+            if ($outcome['valid_response'] && ($rawResult['cli_accessible'] ?? false) === true) {
+                $method = $rawResult['authentication_method'] ?? null;
+                if (in_array($method, ['no_login', 'username_only', 'username_password', 'vty_password_only', 'ssh'], true)) {
+                    $deviceUpdates['last_authentication_method'] = $method;
+                }
+                if (str_starts_with((string) ($device['notes'] ?? ''), 'IP-Scan: TCP-Port erreichbar.')) {
+                    $deviceUpdates['notes'] = 'Per IP-Scan erkannt; CLI-Zugang bestätigt. Rack-/HE-Position bei Bedarf manuell bestätigen.';
+                }
+            }
+            // Das Enable-Secret wird bewusst NICHT aus Login-Passwörtern geraten.
+            // Python liefert nur den Index des tatsächlich akzeptierten Secrets
+            // im übergebenen Pool. PHP ermittelt dazu die aktuelle DB-ID.
+            if ($outcome['valid_response'] && ($rawResult['cli_accessible'] ?? false) === true) {
+                $enableId = null;
+                $secretIndex = $rawResult['enable_secret_index'] ?? null;
+                if (is_int($secretIndex) && $secretIndex >= 0
+                    && $secretIndex < count($enableSecrets)
+                    && is_string($enableSecrets[$secretIndex])) {
+                    $matchingSecret = (string) $enableSecrets[$secretIndex];
+                    foreach ($db->all('enable_secret', [], 10000) as $entry) {
+                        if (hash_equals((string) $entry['secret'], $matchingSecret)) {
+                            $enableId = (int) $entry['id'];
+                            break;
+                        }
+                    }
+                }
+                // Keine erfolgreiche Enable-Prüfung bedeutet "nicht bestätigt".
+                $deviceUpdates['last_enable_secret_id'] = $enableId;
+            }
+            // Keine Zuordnung allein aufgrund einer globalen Credential-Liste.
+            // Nur eine von Python zurückgemeldete DB-ID eines tatsächlich
+            // erfolgreich verwendeten Logins gilt als verifiziert.
+            if ($outcome['valid_response'] && ($rawResult['cli_accessible'] ?? false) === true
+                && in_array($rawResult['authentication_method'] ?? null,
+                    ['ssh', 'username_password', 'vty_password_only'], true)) {
+                $credentialId = $rawResult['credential_id'] ?? null;
+                $candidateIds = [];
+                foreach ($plans as $candidatePlan) {
+                    if (($candidatePlan['ip'] ?? '') !== $ip) continue;
+                    foreach ($candidatePlan['credentials'] ?? [] as $entry) {
+                        if (is_array($entry) && is_int($entry['id'] ?? null)) $candidateIds[$entry['id']] = true;
+                    }
+                }
+                foreach ($retries[$ip] ?? [] as $retryPlan) {
+                    foreach ($retryPlan['credentials'] ?? [] as $entry) {
+                        if (is_array($entry) && is_int($entry['id'] ?? null)) $candidateIds[$entry['id']] = true;
+                    }
+                }
+                if (is_int($credentialId) && isset($candidateIds[$credentialId])
+                    && $db->get('credential', $credentialId) !== null) {
+                    $credentialIds = [$credentialId];
+                }
+            } elseif ($outcome['valid_response'] && ($rawResult['cli_accessible'] ?? false) === true
+                && in_array($rawResult['authentication_method'] ?? null,
+                    ['no_login', 'username_only'], true)) {
+                // Offene EXEC-Modi bestätigen keine gespeicherten Passwörter.
+                $credentialIds = [];
+            }
         }
         $counts[$status] = ($counts[$status] ?? 0) + 1;
 
@@ -435,7 +588,7 @@ function saveRackCheckResults(
         }
         // Die DB übernimmt Duplikat-Erkennung, Aktualisierung und sichere
         // Auflösung atomar. Andere als Python-Incidents bleiben unverändert.
-        $db->syncPythonIssues($deviceId, $desired, $outcome);
+        $db->syncPythonIssues($deviceId, $desired, $outcome, $deviceUpdates, $credentialIds);
         foreach ($desired as $fields) {
             $deviceName = trim((string) $device['hostname']);
             $failures[] = ($deviceName !== '' ? $deviceName . ' (' . $ip . ')' : $ip)

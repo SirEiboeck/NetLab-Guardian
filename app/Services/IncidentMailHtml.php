@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../Support/DeviceEndpoint.php';
 
 /** HTML-Mail im NetLab-Dashboard-Stil. Nur inline CSS und Tabellen für Outlook. */
 final class IncidentMailHtml
@@ -24,7 +25,9 @@ final class IncidentMailHtml
         $warning = (int) ($deviceStatus['warning'] ?? 0);
         $critical = (int) ($deviceStatus['critical'] ?? 0);
         $unknown = (int) ($deviceStatus['unknown'] ?? 0);
-        $deviceTotal = $checked + $warning + $critical + $unknown;
+        $credentials = (int) ($deviceStatus['credentials'] ?? 0);
+        $unreachable = (int) ($deviceStatus['unreachable'] ?? 0);
+        $deviceTotal = $checked + $warning + $critical + $unknown + $credentials + $unreachable;
         $issues = $stats['incidents'] ?? [];
         $open = array_sum(array_map('count', $groups));
         $resolved = (int) ($issues['resolved'] ?? 0);
@@ -37,6 +40,8 @@ final class IncidentMailHtml
             ['count' => $warning, 'color' => '#f3c47b'],
             ['count' => $critical, 'color' => '#fb7c91'],
             ['count' => $unknown, 'color' => '#7994ab'],
+            ['count' => $credentials, 'color' => '#ad97dc'],
+            ['count' => $unreachable, 'color' => '#a34d62'],
         ], $deviceTotal, 'Geräte');
         $incidentsPng = IncidentMailCharts::donut([
             ['count' => $open, 'color' => '#fb7c91'],
@@ -74,11 +79,13 @@ final class IncidentMailHtml
             . '<table role="presentation" cellpadding="0" cellspacing="0" width="100%"><tr>'
             . '<td width="50%" valign="top" style="padding:0 7px 0 0;">'
             . '<table role="presentation" width="100%" style="' . $box . '"><tr><td align="center" style="padding:17px 6px;">'
-            . '<div style="font-size:14px;color:#e9f2f6;font-weight:bold;">Geräte</div>'
+            . '<div style="font-size:14px;color:#e9f2f6;font-weight:bold;">Geräte – Hauptstatus</div>'
+            . (isset($stats['hardware_count']) ? '<div style="font-size:12px;color:#f3c47b;margin:5px;">Hardwarebefunde (alle Geräte): ' . (int) $stats['hardware_count'] . '</div>' : '')
             . self::chartImage($devicesPng, 'netlab-devices@netlab.local', 'Gerätestatus-Diagramm', $deviceTotal)
             . self::legend([
-                ['Geprüft', $checked, '#55cfab'], ['Warnung', $warning, '#f3c47b'],
-                ['Kritisch', $critical, '#fb7c91'], ['Nicht geprüft', $unknown, '#7994ab'],
+                ['Ohne bekannte Befunde', $checked, '#55cfab'], ['Nur Hardwareproblem', $warning, '#f3c47b'],
+                ['Prüfung / Systemproblem', $critical, '#fb7c91'], ['Nicht geprüft', $unknown, '#7994ab'],
+                ['Zugangsdaten / Enable', $credentials, '#ad97dc'], ['Nicht erreichbar', $unreachable, '#a34d62'],
             ], $deviceTotal)
             . '</td></tr></table></td>'
             . '<td width="50%" valign="top" style="padding:0 0 0 7px;">'
@@ -96,7 +103,7 @@ final class IncidentMailHtml
         foreach ($groups as $deviceId => $deviceIssues) {
             $device = $devices[$deviceId] ?? [];
             $hostname = trim((string) ($device['hostname'] ?? '')) ?: 'Gerät #' . $deviceId;
-            $ip = trim((string) ($device['management_ip'] ?? '')) ?: 'Keine IP';
+            $ip = rackDeviceEndpoint($device ?? []) ?: 'Keine IP';
             $model = trim((string) ($device['model'] ?? ''));
             $serial = trim((string) ($device['serial_number'] ?? ''));
             $fw = trim((string) ($device['firmware'] ?? ''));

@@ -13,15 +13,18 @@ if ($isNew) {
     requireAdmin();
 }
 $device = $isNew ? [] : $db->get('device', $id);
-if (!$isNew && (!$device || $device['removed_at'] !== null)) {
+if (!$isNew && !$device) {
     http_response_code(404);
     exit('Gerät nicht gefunden.');
 }
 $error = '';
+$archived = !$isNew && $device['removed_at'] !== null;
 $edit = $device;
+if ($isNew) $edit['management_port'] = 23;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireAdmin();
+    if ($archived) { http_response_code(403); exit('Archiviertes Gerät ist schreibgeschützt.'); }
     checkCsrf();
     $action = (string) ($_POST['action'] ?? '');
     try {
@@ -32,6 +35,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $hostname = $text('hostname');
                 $type = $text('device_type');
                 $ip = $text('management_ip');
+                $port = filter_var($_POST['management_port'] ?? 23, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
+                if ($port === false) throw new RuntimeException('Management-Port muss zwischen 1 und 65535 liegen.');
                 if ($hostname === '' || strlen($hostname) > 80 || $type === '' || strlen($type) > 80) {
                     throw new RuntimeException('Hostname und Gerätetyp sind erforderlich (maximal 80 Zeichen).');
                 }
@@ -67,6 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'serial_number' => $nullable('serial_number'),
                     'firmware' => $nullable('firmware'),
                     'management_ip' => $ip === '' ? null : $ip,
+                    'management_port' => $port,
                     'rack_position' => $position,
                     'notes' => $nullable('notes'),
                     'check_excluded' => (int) $exclusion,
@@ -76,11 +82,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     foreach ($db->all('device', ['removed_at' => null], 10000) as $existing) {
                         if ((int) $existing['id'] === $id) continue;
-                        if (strcasecmp((string) $existing['hostname'], $hostname) === 0) {
-                            throw new RuntimeException('Dieser Hostname ist bereits vergeben.');
-                        }
-                        if ($ip !== '' && (string) $existing['management_ip'] === $ip) {
-                            throw new RuntimeException('Diese Management-IP ist bereits vergeben.');
+                        if ($ip !== '' && (string) $existing['management_ip'] === $ip && (int) $existing['management_port'] === $port) {
+                            throw new RuntimeException('Diese Kombination aus Management-IP und Port ist bereits vergeben.');
                         }
                         if ($rack !== 0 && $unit !== 0 && rackScanPosition($existing['rack_position'])[0] === $rack &&
                             rackScanPosition($existing['rack_position'])[1] === $unit) {
@@ -170,16 +173,26 @@ if (!$isNew) {
     $allIssues = $db->all('issue', ['device_id' => $id], 10000);
     usort($allIssues, static fn(array $a, array $b): int => strcmp((string) $b['detected_at'], (string) $a['detected_at']) ?: ((int) $b['id'] <=> (int) $a['id']));
     $openIssues = array_values(array_filter($allIssues, static fn(array $issue): bool => $issue['resolved_at'] === null));
-    $status = statusFor($id, $openIssues, $device['last_checked_at']);
+    $assessment = deviceAssessment($device, $openIssues);
+    $status = $assessment['status'];
 } else {
     $allIssues = $openIssues = [];
     $status = 'unknown';
+    $assessment = ['can_config' => false, 'hardware_problem' => false];
 }
 // Die Zuordnungstabelle enthält ausschließlich explizit mit dem Gerät verknüpfte
 // Credentials. Es werden bewusst keine globalen Testpasswörter als Zuordnung angezeigt.
 $canViewDeviceCredentials = isAdmin()
     && (($db->siteUser((string) $_SESSION['user'])['role'] ?? null) === 'admin');
+// Der Status erscheint für alle Nutzer auch ohne hinterlegte Credentials;
+// die tatsächlichen Passwörter werden weiterhin nur Admins bereitgestellt.
+$hasStoredLoginCredentials = !$isNew && (bool) $db->all('credential', [], 1);
 $deviceCredentials = !$isNew && $canViewDeviceCredentials ? $db->credentialsForDevice($id) : [];
+$verifiedEnableSecret = null;
+if (!$isNew && $canViewDeviceCredentials && !empty($device['last_enable_secret_id'])) {
+    $enabledRow = $db->get('enable_secret', (int) $device['last_enable_secret_id']);
+    $verifiedEnableSecret = $enabledRow['secret'] ?? null;
+}
 $devicePageUrl = $isNew
     ? 'device.php?back=' . rawurlencode($backTarget)
     : deviceLink($id, $backTarget);

@@ -16,7 +16,8 @@
             </tr></thead>
             <tbody>
             <?php foreach ($incidents as $incident):
-                $isOpen = $incident['resolved_at'] === null;
+                $archivedIncident = !empty($incident['device_removed_at']);
+                $isOpen = $incident['resolved_at'] === null && !$archivedIncident;
                 $label = preg_replace('/^Python-Check:\s*/', '', (string) $incident['type']);
                 $checkName = rackIncidentCommand($incident['source_key']);
                 $detail = (string) $incident['description'];
@@ -25,8 +26,8 @@
                 }
             ?>
                 <tr>
-                    <td><span class="incident-status <?= $isOpen ? 'open' : 'resolved' ?>"><span class="incident-status-dot" aria-hidden="true"></span><?= $isOpen ? 'Offen' : 'Gelöst' ?></span></td>
-                    <td class="incident-device"><strong><?= h($incident['device_name'] ?: 'Gerät ' . $incident['device_id']) ?></strong><small><?= h($incident['device_ip'] ?: 'Keine IP') ?></small></td>
+                    <td><span class="incident-status <?= $isOpen ? 'open' : 'resolved' ?>"><span class="incident-status-dot" aria-hidden="true"></span><?= $archivedIncident ? 'Archiviert' : ($isOpen ? 'Offen' : 'Gelöst') ?></span></td>
+                    <td class="incident-device"><strong><?= h($incident['device_name'] ?: 'Gerät ' . $incident['device_id']) ?></strong><small><?= h($incident['device_ip'] ? rackEndpoint($incident['device_ip'], (int) $incident['device_port']) : 'Keine IP') ?></small></td>
                     <td><span class="incident-command"><?= h($checkName) ?></span></td>
                     <td class="incident-message"><strong><?= h($label) ?></strong><?php if (trim($detail) !== ''): ?><span><?= h($detail) ?></span><?php endif; ?></td>
                     <td class="incident-date"><?= h(rackIncidentDate($incident['detected_at'])) ?></td>
@@ -43,7 +44,7 @@
                                     <button type="submit" class="small-action incident-resolve-button" aria-label="Incident #<?= (int) $incident['id'] ?> lösen">Lösen</button>
                                 </form>
                             <?php endif; ?>
-                            <?php if (isAdmin() && $incident['source_key'] === null && !str_starts_with((string) $incident['type'], 'Python-Check: ')): ?>
+                            <?php if (isAdmin() && !$archivedIncident && $incident['source_key'] === null && !str_starts_with((string) $incident['type'], 'Python-Check: ')): ?>
                                 <form method="post" action="details.php#issues" data-confirm="Diesen manuellen Incident wirklich dauerhaft löschen?">
                                     <input type="hidden" name="csrf" value="<?= h(csrf()) ?>">
                                     <input type="hidden" name="action" value="delete_issue">

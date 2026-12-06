@@ -45,7 +45,7 @@ $formatPercent = static fn(int $count, int $total): string => number_format($tot
         ?>
             <li class="donut-legend-row" tabindex="0" data-donut-label="<?= h($segment['label']) ?>"
                 data-donut-value="<?= $count ?>" data-donut-percent="<?= h($percent) ?>">
-                <span class="donut-legend-name"><i class="donut-swatch donut-<?= h($segment['tone']) ?>" aria-hidden="true"></i><?= h($segment['label']) ?></span>
+                <span class="donut-legend-name"><i class="donut-swatch donut-<?= h($segment['tone']) ?>" aria-hidden="true"></i><?php if (isset($segment['filter'])): ?><a href="details.php?device_status=<?= h($segment['filter']) ?>#inventory"><?= h($segment['label']) ?></a><?php else: ?><?= h($segment['label']) ?><?php endif; ?></span>
                 <span class="donut-legend-value"><?= $count ?> <small><?= h($percent) ?> %</small></span>
             </li>
         <?php endforeach; ?>

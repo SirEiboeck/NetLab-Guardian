@@ -29,6 +29,7 @@ function netlabStartupFailure(string $message, ?Throwable $cause = null): never
 $requiredFiles = [
     'db_internal_api.php',
     'app/Support/ProjectPaths.php',
+    'app/Support/DeviceEndpoint.php',
     'app/Support/RackCheckLock.php',
     'app/Support/helpers.php',
     'app/Database/db_internal_api.php',

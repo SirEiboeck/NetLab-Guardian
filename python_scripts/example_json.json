@@ -13,63 +13,31 @@
       "password": "junioradmin"
     }
   ],
-
   "discover": {
     "ranges": [
       {
-        "start": "10.0.0.1",
-        "end": "10.0.0.9"
-      },
-      {
-        "start": "10.0.1.34",
-        "end": "10.0.5.255"
-      }
-    ],
-
-    "exclude": [
-      {
-        "start": "10.0.0.2",
-        "end": "10.0.0.2"
-      },
-      {
-        "start": "10.0.1.38",
-        "end": "10.0.1.40"
+        "start": "10.78.2.1",
+        "end": "10.78.2.254"
       }
     ]
   },
-
   "defaults": {
     "port": 23,
-    "device_type": "cisco_ios_telnet",
-    "commands": [
-      "show version",
-      "show boot",
-      "show logging profile hardware-diagnostics",
-      "show inventory",
-      "show platform software",
-      "show platform software status control-processor"
-    ]
+    "device_type": "cisco_ios_telnet"
   },
-
-  "devices": {
-    "192.168.1.1": {},
-    "192.168.1.2": {},
-    "192.168.1.3": {
-      "port": 5001
+  "devices": [
+    {
+      "10.78.2.1": {
+        "port": 5001
+      }
     },
-    "192.168.1.4": {
-      "commands": [
-        "show interfaces"
-      ]
+    {
+      "10.78.2.1": {
+        "port": 5002
+      }
     },
-    "192.168.102.5": {},
-    "192.168.1.6": {},
-    "192.168.1.7": {
-      "device_type": "cisco_ios_telnet",
-      "credentials": [
-        "admin",
-        "cisco"
-      ]
+    {
+      "10.78.2.3": {}
     }
-  }
+  ]
 }

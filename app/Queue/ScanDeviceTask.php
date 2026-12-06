@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../Support/DeviceEndpoint.php';
 
 /** Geräteschritt des asynchronen Workers; wird isoliert pro Task gestartet. */
 /** Ein einziges Gerät prüfen; Unbekannte erhalten expliziten TCP-Status. */
@@ -20,7 +21,7 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
     $known = null;
     $registeredEarly = false;
     foreach ($db->all('device', ['removed_at' => null], 10000) as $device) {
-        if ((string) ($device['management_ip'] ?? '') === $ip) {
+        if (rackDeviceEndpoint($device) === $ip) {
             $known = $device;
             break;
         }
@@ -33,7 +34,7 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
         // Keine Massen-Vorfilterung mehr im Webrequest. Jeder TCP-Test ist ein
         // eigener Schritt der Queue, mit begrenzter Wiederholung pro IP.
         $queue->stage((int) $task['id'], 'Telnet-Port wird geprüft');
-        $port = (int) ($plan['options']['port'] ?? $config['defaults']['port'] ?? 23);
+        [, $port] = rackEndpointParts($ip);
         $reachable = rackProbeUnknownIps([$ip => $port], $ensureActive);
         if (!isset($reachable[$ip])) {
             return ['unreachable', 'TCP-Port ' . $port . ' reagiert derzeit nicht (2 Versuche).', false];
@@ -53,13 +54,14 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
 
     $ensureActive();
     $queue->stage((int) $task['id'], 'Telnet-/SSH-Anmeldung und CLI-Prüfung');
-    $commands = $plan['options']['commands'] ?? $config['defaults']['commands'] ?? [];
     // Zeitlimit NUR für diesen einen Python-Geräteprozess, nicht für das Rack.
     $credentialCount = count($plan['credentials'] ?? []) + count($config['retries'][$ip] ?? []);
     // Separater Enable-Pool kann bei erforderlichen Privilegien zu neuen
     // Telnet-Sitzungen führen. Die Laufzeit berücksichtigt dessen Größe.
     $enableCount = count($config['defaults']['enable_secrets'] ?? []);
-    $perDeviceTimeout = min(600, max(95, 35 + 16 * count($commands) + 9 * $credentialCount + 8 * $enableCount));
+    // Harte Obergrenze für Login, CLI-Befehle und Fallbacks zusammen.
+    // Einzelne Befehls-Timeouts werden in python_scripts/commands.py festgelegt.
+    $perDeviceTimeout = min(900, max(600, 600 + 20 * $credentialCount + 20 * $enableCount));
     $check = static function (array $onePlan) use ($config, $queue, $perDeviceTimeout, $ensureActive): array {
         $ensureActive();
         $batches = rackCheckBatches([$onePlan], $config['defaults']);
@@ -75,13 +77,30 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
 
     try {
         $result = $check($plan);
+        $totalLoginAttempts = max(0, (int) ($result['login_attempts'] ?? 0));
+        // Ein erfolgreicher Login ohne #-Rechte ist aussagekräftiger als ein
+        // späteres abgewiesenes Passwort. Trotzdem alle weiteren gespeicherten
+        // Passwortvarianten ausprobieren, falls eine bereits # erreicht.
+        $confirmedLogin = (($result['login_succeeded'] ?? false) === true) ? $result : null;
         foreach ($config['retries'][$ip] ?? [] as $retry) {
             if (!rackCanRetryCredential($result)) break;
             $queue->stage((int) $task['id'], 'Weitere gespeicherte Credentials prüfen');
             $result = $check($retry);
+            $totalLoginAttempts += max(0, (int) ($result['login_attempts'] ?? 0));
+            if (($result['login_succeeded'] ?? false) === true) {
+                $confirmedLogin = $result;
+            }
         }
+        if ($confirmedLogin !== null && rackCanRetryCredential($result)
+            && ($result['login_succeeded'] ?? false) !== true) {
+            $result = $confirmedLogin;
+        }
+        $result['login_attempts'] = $totalLoginAttempts;
     } catch (RuntimeException $error) {
         if (str_contains($error->getMessage(), 'nach ' . $perDeviceTimeout . ' Sekunden abgebrochen')) {
+            $ensureActive();
+            recordScanFailure($db, $ip, 'scan_timeout', 'Zeitlimit der Geräteprüfung',
+                'Geräteprüfung nach ' . $perDeviceTimeout . ' Sekunden abgebrochen.');
             return ['timeout', 'Gerät hat die Zeitgrenze von ' . $perDeviceTimeout . ' Sekunden überschritten.', $registeredEarly];
         }
         throw $error;
@@ -94,7 +113,7 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
     $queue->stage((int) $task['id'], 'Ergebnis wird ins Inventar gespeichert');
     $all = $db->all('device', ['removed_at' => null], 10000);
     [$counts, $failures, $registered] = saveRackCheckResults(
-        $db, $all, [$plan], [], [$ip => $result], (int) $task['rack'],
+        $db, $all, [$plan], $config['retries'], [$ip => $result], (int) $task['rack'],
         $isDiscovery ? [$ip => true] : [],
         $config['defaults']['enable_secrets'] ?? []
     );
@@ -117,17 +136,8 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
     $outcome = rackCheckOutcome($result, array_keys($privateTokens));
     $registeredNow = $registeredEarly || count($registered) > 0;
     $state = $outcome['status'];
-    if ($state === 'ok' && $registeredEarly) {
-        // Vorläufiger TCP-Eintrag ist jetzt auch per Login/CLI verifiziert.
-        // Nur unsere eigene Platzhalter-Notiz ersetzen, niemals Benutzernotizen.
-        foreach ($db->all('device', ['management_ip' => $ip], 2) as $item) {
-            if (str_starts_with((string) ($item['notes'] ?? ''), 'IP-Scan: TCP-Port erreichbar.')) {
-                $db->update('device', (int) $item['id'], [
-                    'notes' => 'Per IP-Scan erkannt und Geräteprüfung erfolgreich. '
-                        . 'Rack-/HE-Position bei Bedarf manuell bestätigen.',
-                ]);
-            }
-        }
+    if ($state === 'ok' && ($counts['error'] ?? 0) > 0) {
+        return ['warning', 'Geräteidentität nicht eindeutig; Seriennummer bereits aktiv.', $registeredNow];
     }
     if ($state === 'ok') {
         // Password-only-VTY validiert das Passwort, aber NICHT den in NetLab
@@ -146,7 +156,10 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
         return ['ok', $registeredNow ? 'Neu registriert. ' . $note : $note, $registeredNow];
     }
     if ($state === 'authentication_failed') {
-        return ['authentication_failed', 'Telnet-Login abgelehnt. Bei Cisco "login local" muss ein lokaler Benutzer konfiguriert sein; ein Enable-Secret allein reicht nicht.', $registeredNow];
+        $attempts = max(0, (int) ($result['login_attempts'] ?? 0));
+        return ['authentication_failed', 'Cisco-EXEC-Anmeldung nicht bestätigt' .
+            ($attempts > 0 ? " ($attempts gespeicherte Zugangsversuche)" : '') .
+            '. Möglich sind eine abgelehnte Kombination oder ein nicht erkannter Telnet-Dialog.', $registeredNow];
     }
     if ($state === 'unreachable') {
         return ['unreachable', 'Telnet-/SSH-Port war erreichbar, Python-Verbindung scheiterte.', $registeredNow];
@@ -160,7 +173,28 @@ function scanDeviceTask(ScanQueue $queue, DBInternalAPI $db, array $task, array 
         'cli_privileges' => 'Befehle benötigen zusätzliche CLI-Rechte (Enable).',
         'enable_secret_rejected' => 'Telnet-Login erfolgreich, aber kein gültiges Enable-Secret gefunden.',
         'connection_error' => 'Geräteverbindung fehlgeschlagen.',
+        'telnet_no_response' => 'Telnet-Banner/EXEC-Prompt fehlt. Möglich sind belegte VTY-Lines, eine parallele PuTTY-Sitzung oder ein Netzwerk-Timeout.',
+        'telnet_vty_busy' => 'Das Gerät meldet, dass alle VTY-Leitungen belegt sind. Parallele Sitzungen prüfen.',
     ];
     return ['warning', $humanMessages[$code] ?? ('Geräteprüfung meldet: ' . substr((string) ($first['message'] ?? 'Fehler'), 0, 160)), $registeredNow];
 }
 
+
+/** Fehlgeschlagene Scan-Ausführung ist ein Prüfbefund, kein Hardwaredefekt. */
+function recordScanFailure(DBInternalAPI $db, string $ip, string $code, string $title, string $detail): void
+{
+    [$address, $port] = rackEndpointParts($ip);
+    $device = $db->all('device', ['management_ip' => $address, 'management_port' => $port, 'removed_at' => null], 1)[0] ?? null;
+    if (!$device) return; // Unbelegte IPs niemals als Geräte anlegen.
+    $issue = ['command' => '_system', 'code' => $code, 'message' => $title, 'details' => $detail];
+    $outcome = rackCheckOutcome(['status' => 'error', 'issues' => [$issue], 'evaluated_commands' => []], []);
+    // Abgebrochene/fehlgeschlagene Prüfungen dürfen frühere Befunde nicht lösen.
+    $outcome['valid_response'] = false;
+    $db->syncPythonIssues((int) $device['id'], [rackIssueSourceKey($issue) => [
+        'type' => 'Python-Check: ' . $title, 'description' => $detail,
+    ]], $outcome, [
+        'last_command_log' => json_encode([['command' => 'Prüfausführung', 'status' => 'failed', 'detail' => $detail]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+        'last_command_log_at' => gmdate('Y-m-d H:i:s'),
+        'last_authentication_method' => null,
+    ]);
+}

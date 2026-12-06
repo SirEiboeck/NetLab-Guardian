@@ -5,6 +5,10 @@ $healthy = $statusCount('checked');
 $warning = $statusCount('warning');
 $critical = $statusCount('critical');
 $unknown = $statusCount('unknown');
+$credentials = $statusCount('credentials');
+$unreachable = $statusCount('unreachable');
+$canConfig = count(array_filter($devices, static fn($d) => $d['can_config']));
+$hardware = count(array_filter($devices, static fn($d) => $d['hardware_problem']));
 ?>
 <main class="workspace dashboard-workspace" id="overview">
     <div class="dashboard-heading">
@@ -14,20 +18,38 @@ $unknown = $statusCount('unknown');
             <?php if (isAdmin()): ?><a class="button light" href="device.php?back=index.php%23overview">+ Gerät hinzufügen</a><?php endif; ?>
         </div>
     </div>
-    <section class="dashboard-panel status-overview" aria-labelledby="status-overview-heading">
+    <section class="dashboard-panel status-overview" id="status-overview" aria-labelledby="status-overview-heading">
         <div class="panel-heading"><h2 id="status-overview-heading">Statusübersicht</h2></div>
-        <p class="readiness-explanation">Einsatzbereit: letzte CLI-Prüfung ohne offene Befunde. Eingriff erforderlich: offene Probleme (z. B. Login, Hardware oder Erreichbarkeit). Nicht ausreichend geprüft: noch keine Prüfung dokumentiert und kein konkreter Fehler bekannt.</p>
+        <p class="readiness-explanation">Konfigurierbar bedeutet: privilegierter CLI-Zugang und Versionsprüfung bestätigt; keine bekannten Zugangs- oder Systemblocker. Der Hauptstatus zählt jedes Gerät einmal. Hardwarebefunde werden zusätzlich unabhängig vom Hauptstatus gezählt. Keine automatische Freigabe bei Hardwaredefekten.</p>
+        <div class="readiness-explanation readiness-links">
+            <a href="details.php?device_status=can_config#inventory"><strong><?= $canConfig ?> / <?= $total ?></strong> konfigurierbar (CLI)</a>
+            <a href="details.php?device_status=hardware#inventory"><strong><?= $hardware ?></strong> mit Hardwareproblem</a>
+        </div>
         <div class="donut-grid">
             <?php
             $chartId = 'device-chart';
-            $chartTitle = 'Geräte';
+            $chartTitle = 'Geräte – Hauptstatus';
             $chartTotal = $total;
             $chartCenter = $total;
             $chartCenterLabel = 'Geräte gesamt';
             $chartSegments = [
-                ['label' => 'Einsatzbereit', 'count' => $healthy, 'tone' => 'healthy'],
-                ['label' => 'Eingriff erforderlich', 'count' => $warning + $critical, 'tone' => 'critical'],
-                ['label' => 'Nicht ausreichend geprüft', 'count' => $unknown, 'tone' => 'unknown'],
+                ['label' => statusLabel('checked'), 'count' => $healthy, 'tone' => 'healthy', 'filter' => 'checked'],
+                ['label' => 'Nur Hardwareproblem', 'count' => $warning, 'tone' => 'warning', 'filter' => 'warning'],
+                ['label' => statusLabel('credentials'), 'count' => $credentials, 'tone' => 'credentials', 'filter' => 'credentials'],
+                ['label' => statusLabel('unreachable'), 'count' => $unreachable, 'tone' => 'unreachable', 'filter' => 'unreachable'],
+                ['label' => statusLabel('critical'), 'count' => $critical, 'tone' => 'critical', 'filter' => 'critical'],
+                ['label' => 'Nicht ausreichend geprüft', 'count' => $unknown, 'tone' => 'unknown', 'filter' => 'unknown'],
+            ];
+            require __DIR__ . '/dashboard/status_chart.php';
+
+            $chartId = 'hardware-chart';
+            $chartTitle = 'Hardwarebefunde (alle Geräte)';
+            $chartTotal = $total;
+            $chartCenter = $hardware;
+            $chartCenterLabel = 'Mit Befund';
+            $chartSegments = [
+                ['label' => 'Hardwareproblem', 'count' => $hardware, 'tone' => 'warning', 'filter' => 'hardware'],
+                ['label' => 'Kein offener Hardwarebefund', 'count' => $total - $hardware, 'tone' => 'unknown'],
             ];
             require __DIR__ . '/dashboard/status_chart.php';
 

@@ -22,6 +22,14 @@ try {
     $state = 'error';
     $message = 'Interner Gerätefehler. journalctl -u netlab-scan-worker.service prüfen.';
     $registered = false;
+    if ($queue->isTaskRunning((int) $id)) {
+        try {
+            recordScanFailure($db, (string) $task['ip'], 'scan_execution_error', 'Interner Prüffehler',
+                'Die Scan-Ausführung konnte nicht abgeschlossen werden. Kein bestätigter Geräte- oder Hardwaredefekt.');
+        } catch (Throwable $saveError) {
+            error_log('[NetLab Scan] Prüffehler konnte nicht gespeichert werden: ' . get_class($saveError));
+        }
+    }
 }
 try {
     $queue->finish($task, $state, $message, $registered);

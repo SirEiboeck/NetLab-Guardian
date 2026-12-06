@@ -19,7 +19,7 @@ final class IncidentMailReport
         }
 
         // Bestehende Datenbank-Funktionen wiederverwenden, keine zweite SQLite-Verbindung.
-        $issues = $db->all('issue', ['resolved_at' => null], max(1, $openCount));
+        $issues = $db->openIssues(max(1, $openCount));
         if (count($issues) !== $openCount) {
             // Ein parallel laufender Geräte-Check kann die Daten während des Lesens ändern.
             // Lieber beim nächsten Timer-Aufruf erneut versuchen als einen Teilbericht senden.
@@ -34,18 +34,22 @@ final class IncidentMailReport
             }
         }
 
-        // Die Website nutzt statusFor() für dieselbe Geräte-Statusübersicht.
+        // Die Website nutzt deviceAssessment() für dieselbe Geräte-Statusübersicht.
         $byDevice = [];
         foreach ($issues as $issue) {
             $byDevice[(int) $issue['device_id']][] = $issue;
         }
-        $statusCounts = ['checked' => 0, 'warning' => 0, 'critical' => 0, 'unknown' => 0];
+        $statusCounts = ['checked' => 0, 'warning' => 0, 'critical' => 0, 'unknown' => 0, 'credentials' => 0, 'unreachable' => 0];
+        $hardwareCount = 0;
         foreach ($db->all('device', ['removed_at' => null], 10000) as $device) {
-            $status = statusFor((int) $device['id'], $byDevice[(int) $device['id']] ?? [], $device['last_checked_at']);
+            $assessment = deviceAssessment($device, $byDevice[(int) $device['id']] ?? []);
+            $status = $assessment['status'];
+            if ($assessment['hardware_problem']) $hardwareCount++;
             $statusCounts[$status] = ($statusCounts[$status] ?? 0) + 1;
         }
         return self::format($issues, $devices, $now, [
             'devices' => $statusCounts,
+            'hardware_count' => $hardwareCount,
             'incidents' => $db->incidentCounts(),
             'precheck' => $precheck,
         ]);
@@ -86,6 +90,7 @@ final class IncidentMailReport
             'Offene Incidents: ' . $total,
             'Betroffene Geräte: ' . count($groups),
         ];
+        if (isset($stats['hardware_count'])) $lines[] = 'Geräte mit offenem Hardwarebefund: ' . (int) $stats['hardware_count'];
         if (is_array($stats['precheck'] ?? null)) {
             $check = $stats['precheck'];
             $statuses = $check['statuses'] ?? [];
@@ -109,7 +114,7 @@ final class IncidentMailReport
             $device = $devices[$id] ?? [];
             $name = trim((string) ($device['hostname'] ?? ''));
             $name = $name !== '' ? $name : 'Gerät #' . $id;
-            $ip = trim((string) ($device['management_ip'] ?? ''));
+            $ip = rackDeviceEndpoint($device ?? []);
             $deviceType = trim((string) ($device['device_type'] ?? ''));
             $label = $name . ' (ID ' . $id . ')';
             if ($ip !== '') {

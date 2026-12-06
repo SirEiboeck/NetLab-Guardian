@@ -11,6 +11,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 require __DIR__ . '/../bootstrap.php';
 require __DIR__ . '/../app/Checks/bootstrap.php';
 require __DIR__ . '/../app/Queue/ScanQueue.php';
+require __DIR__ . '/../app/Queue/ScanDeviceTask.php';
 
 $handle = @fopen(ProjectPaths::storage() . '/scan_worker.lock', 'c');
 if (!is_resource($handle) || !flock($handle, LOCK_EX | LOCK_NB)) {
@@ -62,6 +63,12 @@ while (true) {
             proc_close($child['process']);
             unset($children[$id]);
             if ($queue->isTaskRunning($id)) {
+                try {
+                    recordScanFailure($db, (string) $child['task']['ip'], 'scan_execution_error', 'Geräteprozess abgebrochen',
+                        'Der Prüfprozess wurde unerwartet beendet. Kein bestätigter Hardwaredefekt.');
+                } catch (Throwable $error) {
+                    error_log('[NetLab Scan] Prüffehler konnte nicht gespeichert werden: ' . get_class($error));
+                }
                 $queue->finish($child['task'], 'error',
                     'Geräteprozess wurde unerwartet beendet (Exit-Code ' . $exitCode . ').');
             }

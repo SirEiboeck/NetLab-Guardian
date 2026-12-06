@@ -23,8 +23,9 @@ function rackProbeUnknownIps(array $targets, ?callable $tick = null): array
             $pending = [];
             try {
                 foreach ($batch as $ip => $port) {
-                    $host = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
-                        ? '[' . $ip . ']' : $ip;
+                    [$address] = rackEndpointParts($ip);
+                    $host = filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
+                        ? '[' . $address . ']' : $address;
                     $connection = @stream_socket_client(
                         'tcp://' . $host . ':' . (int) $port,
                         $errorNo, $errorText, $timeout,
@@ -80,7 +81,7 @@ function rackFilterDiscoveryPlans(array $primary, array $retries, array $scanOnl
     $targets = [];
     foreach ($primary as $plan) {
         if (isset($scanOnlyIps[$plan['ip']])) {
-            $targets[$plan['ip']] = (int) ($plan['options']['port'] ?? $defaults['port'] ?? 23);
+            $targets[$plan['ip']] = rackEndpointParts($plan['ip'])[1];
         }
     }
     $reachable = rackProbeUnknownIps($targets);
@@ -99,6 +100,7 @@ function rackFilterDiscoveryPlans(array $primary, array $retries, array $scanOnl
  */
 function rackCheckBatches(array $plans, array $defaults): array
 {
+    unset($defaults['commands']); // Legacy-Queue: Befehle kommen ausschließlich aus Python.
     $groups = [];
     foreach ($plans as $plan) {
         $assigned = false;
@@ -125,13 +127,19 @@ function rackCheckBatches(array $plans, array $defaults): array
         $credentials = [];
         foreach ($group['credentials'] as $username => $entry) {
             $credentials[] = is_array($entry)
-                ? ['username' => (string) $username, 'password' => $entry['password']]
+                ? ['username' => (string) $username, 'password' => $entry['password'], 'id' => $entry['id'] ?? null]
                 : ['username' => (string) $username, 'password' => $entry];
         }
         $batches[] = [
             'credentials' => $credentials,
             'defaults' => $defaults,
-            'devices' => (object) $group['devices'],
+            'devices' => array_map(static function ($key, $options): object {
+                [$address, $port] = rackEndpointParts($key);
+                $options = (array) $options;
+                unset($options['commands']);
+                $options['port'] = $port;
+                return (object) [$address => (object) $options];
+            }, array_keys($group['devices']), array_values($group['devices'])),
         ];
     }
     return $batches;
@@ -147,12 +155,13 @@ function rackCanRetryCredential(mixed $result): bool
     if ($status === 'authentication_failed') return true;
     if ($status !== 'error') return false;
     foreach ($result['issues'] ?? [] as $issue) {
-        if (is_array($issue) && ($issue['code'] ?? '') === 'unverified_telnet_session') return true;
+        if (is_array($issue) && in_array($issue['code'] ?? '',
+            ['unverified_telnet_session', 'enable_secret_rejected'], true)) return true;
     }
     return false;
 }
 
-function runRackPlans(array $defaults, array $primary, array $retries, int $timeoutSeconds = 240): array
+function runRackPlans(array $defaults, array $primary, array $retries, int $timeoutSeconds = 360): array
 {
     $results = [];
     foreach (rackCheckBatches($primary, $defaults) as $config) {
@@ -204,7 +213,7 @@ function rackPythonFailureHint(string $stderr): string
 }
 
 /** Startet ausschließlich das fest hinterlegte Python-Skript, ohne Shell oder Benutzereingaben als Argumente. */
-function executeRackCheck(array $config, int $timeoutSeconds = 240, ?callable $tick = null): array
+function executeRackCheck(array $config, int $timeoutSeconds = 360, ?callable $tick = null): array
 {
     if (!function_exists('proc_open')) {
         throw new RuntimeException('PHP darf keine Prozesse starten (proc_open deaktiviert).');
