@@ -1,4 +1,8 @@
-# Befehle hinzufügen
+# Diagnosebefehle entwickeln
+
+Zurück zur [Projektübersicht](../README.md).
+
+## Neue Prüfungen hinzufügen
 
 Alle Befehle und Fallbacks stehen in `commands.py`. Für einen neuen allgemeinen
 Check eine Funktion mit einem oder mehreren `@fallback_command`-Decorators
@@ -90,14 +94,14 @@ Hardwarebefunde werden nicht automatisch geschlossen. Ein offener oder
 passwortloser, funktionsfähiger EXEC-Zugang ist kein Defekt. Die CLI-Prüfung
 ersetzt keinen vollständigen Firmware-Integritäts- oder Hardwaretest.
 
-Tests vom Projektverzeichnis aus: `python3 -m unittest discover -s tests -v`.
+Tests vom Projektverzeichnis aus: `python_scripts/.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v`. Weitere Hinweise stehen in [INSTALLATION.md](../INSTALLATION.md#tests).
 
 
-### Einzelinformationen und alternative Cisco-Ausgabeformate
+## Metadaten und alternative Cisco-Ausgabeformate
 
 `show version` wird einmal gelesen. Nur fehlende Werte führen zu gezielten
 Abfragen wie `show version | include uptime`, `show version | include Uptime`,
-`show version | begin uptime`, `show version | include Version` oder
+`show version | begin uptime` (späterer Fallback), `show version | include Version` oder
 `show version | include Serial`. Die Dekoratoren und Parser stehen in
 `commands.py`; das erfolgreiche Ergebnis aus bereits gelesenen Ausgaben wird
 weiterverwendet. Bei `show license` sind `Index ... Feature:` und getrennte
@@ -109,7 +113,7 @@ versucht die jeweilige Einzelprüfung passende `show environment ...`- und
 `show env ...`-Varianten. Die Hardware- und CLI-Statusmerkmale bleiben getrennt.
 
 
-### Versions-Fallback und ältere IOS-Router
+## Versions-Fallback und ältere IOS-Router
 
 Falls `show version` scheitert, bestätigen `show version | include Software`
 oder `show version | include uptime` eine weiterhin funktionierende CLI. Der
@@ -122,3 +126,9 @@ vorhandenen System-Image-Zeile bei Cisco 2801/2800nm. Sie werden getrennt von
 Lizenzdaten als `software_feature_set` gespeichert. Für erkannte feste Images
 mit IOS 12.4 vor 12.4(15) entfällt die moderne Lizenzabfrage. Ein Image-Name
 ist kein Nachweis einer Lizenzberechtigung oder Gültigkeit.
+
+## Zeitgrenzen und sichere Auswertung
+
+Die Zeitgrenzen werden in `commands.py` definiert. `show version` hat 75 Sekunden; kurze Metadaten-Fallbacks typischerweise 20 Sekunden. `show platform` wird durch die Netzwerklogik auf `show platform | include (Model|Chassis|PID|Serial)` begrenzt (60 Sekunden), ohne ungefilterten Ersatz. Hostname und Laufzeit werden möglichst früh vor optionalen Hardwareabfragen erfasst. Nach einem CLI-Timeout wird der abgelaufene Befehl nicht wiederholt; für nachfolgende Checks wird einmal eine neue Verbindung mit bestätigtem `#` aufgebaut. Nach einem zweiten Timeout werden keine weiteren CLI-Befehle gesendet.
+
+Nur eindeutige fachliche Befunde als Hardwarefehler melden; fehlende optionale Metadaten oder nicht unterstützte Befehle bleiben neutral. Tests mit simulierten CLI-Antworten ersetzen keine Prüfung an realen Geräten.
