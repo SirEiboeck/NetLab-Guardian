@@ -11,6 +11,11 @@ ExecStart=/usr/bin/php __PROJECT_ROOT__/bin/incident_mail.php --send-now
 __CREDENTIAL_DIRECTIVE__
 UMask=0077
 NoNewPrivileges=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only

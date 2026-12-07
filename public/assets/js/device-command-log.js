@@ -60,6 +60,7 @@
             const response = await fetch(`device_command_log.php?id=${encodeURIComponent(id)}`, {
                 credentials: 'same-origin', cache: 'no-store'
             });
+            if (response.status === 401) { location.assign('login.php'); return; }
             if (!response.ok) return;
             const data = await response.json();
             if (!Array.isArray(data.entries)) return;

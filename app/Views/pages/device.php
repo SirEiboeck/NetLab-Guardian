@@ -210,7 +210,7 @@ $values = [
             <?php endforeach; ?>
         </div>
     </section>
-    <script defer src="assets/js/device-command-log.js?v=20261204-1"></script>
+    <script defer src="assets/js/device-command-log.js?v=security-1"></script>
     <section class="panel" id="incidents" aria-labelledby="device-incidents-heading">
         <div class="section-top"><h2 id="device-incidents-heading">Incidents <span class="pill <?= $openIssues ? 'red-pill' : 'green-pill' ?>"><?= count($openIssues) ?> offen</span></h2></div>
         <div class="table-scroll">

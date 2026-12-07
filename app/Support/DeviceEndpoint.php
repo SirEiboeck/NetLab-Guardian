@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/Security.php';
 
 /** Stable queue/result key; keep legacy port-23 keys compatible. */
 function rackEndpoint(string $ip, int $port = 23): string

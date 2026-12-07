@@ -523,6 +523,16 @@ final class DBInternalAPI
         return $stmt->fetch() ?: null;
     }
 
+    /** Persistente Login-Drosselung, auch bei vorhandenen Inventaren. */
+    public function loginRateLimit(): LoginRateLimit
+    {
+        require_once __DIR__ . '/../Support/LoginRateLimit.php';
+        $this->db->exec('CREATE TABLE IF NOT EXISTS login_attempt (bucket TEXT NOT NULL, attempted_at INTEGER NOT NULL)');
+        $this->db->exec('CREATE INDEX IF NOT EXISTS idx_login_attempt_bucket ON login_attempt(bucket, attempted_at)');
+        $this->db->exec('CREATE INDEX IF NOT EXISTS idx_login_attempt_time ON login_attempt(attempted_at)');
+        return new LoginRateLimit($this->db);
+    }
+
     /** Nur für das lokale CLI-Einrichtungsskript vorgesehen. */
     public function setSiteUser(string $username, string $passwordHash, string $role): void
     {

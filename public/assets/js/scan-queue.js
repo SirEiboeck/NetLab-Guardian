@@ -127,8 +127,9 @@
         updatingInventory = true;
         try {
             const response = await fetch(location.pathname + location.search, {
-                credentials: 'same-origin', cache: 'no-store'
+                credentials: 'same-origin', cache: 'no-store', headers: {'X-NetLab-Background': '1'}
             });
+            if (response.status === 401) { location.assign('login.php'); return false; }
             if (!response.ok) return false;
             const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
             if (!doc.querySelector('#racks')) return false;
@@ -175,6 +176,7 @@
             const response = await fetch(new URL('scan_status.php', location.href), {
                 credentials: 'same-origin', cache: 'no-store'
             });
+            if (response.status === 401) { location.assign('login.php'); return; }
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
             const pending = new Map();

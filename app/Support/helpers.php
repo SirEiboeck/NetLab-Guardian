@@ -4,7 +4,7 @@ require_once __DIR__ . '/DeviceEndpoint.php';
 
 function h(mixed $value): string
 {
-    return htmlspecialchars((string) ($value ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    return htmlspecialchars(is_scalar($value) ? (string) $value : '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 function csrf(): string
 {
@@ -14,7 +14,7 @@ function csrf(): string
 }
 function checkCsrf(): void
 {
-    if (!hash_equals(csrf(), (string) ($_POST['csrf'] ?? ''))) {
+    if (!is_string($_POST['csrf'] ?? null) || !hash_equals(csrf(), $_POST['csrf'])) {
         http_response_code(403);
         exit('Ungültige Anfrage (CSRF).');
     }
@@ -38,7 +38,7 @@ function isAjaxFormPost(): bool
 function requireLogin(): void
 {
     if (!loggedIn()) {
-        if (isAjaxFormPost()) {
+        if (isAjaxFormPost() || netlabBackgroundRequest()) {
             header('X-NetLab-Redirect: login.php');
             http_response_code(401);
             exit;

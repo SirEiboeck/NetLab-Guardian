@@ -12,6 +12,11 @@ declare(strict_types=1);
  */
 function rackProbeUnknownIps(array $targets, ?callable $tick = null): array
 {
+    foreach ($targets as $endpoint => $port) {
+        [$address] = rackEndpointParts($endpoint);
+        netlabRequireAllowedIp($address);
+        if (!is_int($port) || $port < 1 || $port > 65535) throw new RuntimeException('Ungültiger TCP-Port.');
+    }
     $reachable = [];
     // Ein zweiter Durchlauf vermeidet Aussetzer bei verzögertem TCP-Handshake.
     foreach ([1.5, 3.0] as $timeout) {
@@ -217,6 +222,15 @@ function executeRackCheck(array $config, int $timeoutSeconds = 360, ?callable $t
 {
     if (!function_exists('proc_open')) {
         throw new RuntimeException('PHP darf keine Prozesse starten (proc_open deaktiviert).');
+    }
+    // Erneute Prüfung auch bei alten, bereits gespeicherten Queue-Aufträgen.
+    $devices = $config['devices'] ?? null;
+    if (!is_array($devices) || !$devices) throw new RuntimeException('Keine gültigen Prüfziele.');
+    $entries = array_is_list($devices) ? $devices : array_map(static fn($key, $value) => [$key => $value], array_keys($devices), array_values($devices));
+    foreach ($entries as $entry) {
+        $entry = (array) $entry;
+        if (count($entry) !== 1) throw new RuntimeException('Ungültiger Geräteeintrag.');
+        netlabRequireAllowedIp((string) array_key_first($entry));
     }
     $payload = json_encode($config, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
     $scriptDir = ProjectPaths::pythonScripts();

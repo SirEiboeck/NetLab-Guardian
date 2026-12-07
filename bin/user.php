@@ -46,8 +46,8 @@ while (true) {
         fwrite(STDERR, "Passwort-Eingabe abgebrochen.\n");
         exit(1);
     }
-    if (strlen($password) < 8) {
-        fwrite(STDERR, "Passwort muss mindestens 8 Zeichen haben. Bitte erneut eingeben.\n");
+    if (strlen($password) < 8 || strlen($password) > 72 || str_contains($password, "\0")) {
+        fwrite(STDERR, "Passwort muss 8 bis 72 Byte lang sein und darf kein Nullbyte enthalten. Bitte erneut eingeben.\n");
         continue;
     }
     $confirmation = readPasswordFromTerminal('Passwort wiederholen: ');

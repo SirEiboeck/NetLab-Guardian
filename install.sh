@@ -475,6 +475,13 @@ prepare_project_code_permissions() {
         chown "$APP_USER:$WEB_GROUP" "$ROOT/$file"
         chmod 0640 "$ROOT/$file"
     done
+    # Optionale lokale Sicherheitsrichtlinie muss für beide Dienste lesbar,
+    # aber für den Webserver nicht schreibbar sein.
+    if [[ -e "$ROOT/security.local.php" || -L "$ROOT/security.local.php" ]]; then
+        [[ -f "$ROOT/security.local.php" && ! -L "$ROOT/security.local.php" ]] || fail 'security.local.php muss eine reguläre Datei sein.'
+        chown "$APP_USER:$WEB_GROUP" "$ROOT/security.local.php"
+        chmod 0640 "$ROOT/security.local.php"
+    fi
     # Direkte Ausführung via sudo ./install.sh muss auch nach dem Entpacken
     # einer alten ZIP mit 0600-Dateirechten möglich sein.
     if [[ -f "$ROOT/install.sh" && ! -L "$ROOT/install.sh" ]]; then

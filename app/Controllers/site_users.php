@@ -54,7 +54,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $originalName = (string) ($_POST['original_username'] ?? '');
             $username = trim((string) ($_POST['username'] ?? ''));
             $role = (string) ($_POST['role'] ?? '');
-            $password = (string) ($_POST['password'] ?? '');
+            if (!is_string($_POST['password'] ?? null)) throw new RuntimeException('Ungültiges Passwortfeld.');
+            $password = $_POST['password'];
 
             if (!preg_match('/^[a-zA-Z0-9_.-]{3,40}$/D', $username)) {
                 throw new RuntimeException('Benutzername: 3–40 Zeichen, nur Buchstaben, Zahlen, _, - und .');
@@ -62,8 +63,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!in_array($role, ['admin', 'viewer'], true)) {
                 throw new RuntimeException('Ungültige Benutzerrolle.');
             }
-            if (($originalName === '' || $password !== '') && (strlen($password) < 8 || strlen($password) > 1024)) {
-                throw new RuntimeException('Das Passwort muss 8 bis 1024 Zeichen haben.');
+            if (($originalName === '' || $password !== '') && (strlen($password) < 8 || strlen($password) > 72 || str_contains($password, "\0"))) {
+                throw new RuntimeException('Das Passwort muss 8 bis 72 Byte lang sein und darf kein Nullbyte enthalten.');
             }
             if (($originalName === '' && $editName !== 'new') ||
                 ($originalName !== '' && ($editName !== $originalName || $username !== $originalName))) {

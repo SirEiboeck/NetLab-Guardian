@@ -23,13 +23,15 @@ final class IncidentMailDeviceCheck
             $excluded = 0;
             $invalidIp = 0;
             $eligible = 0;
+            $eligibleDevices = [];
             foreach ($devices as $device) {
                 if ((int) ($device['check_excluded'] ?? 0) === 1) {
                     ++$excluded;
-                } elseif (!filter_var(trim((string) ($device['management_ip'] ?? '')), FILTER_VALIDATE_IP)) {
+                } elseif (!netlabIpAllowed(trim((string) ($device['management_ip'] ?? '')))) {
                     ++$invalidIp;
                 } else {
                     ++$eligible;
+                    $eligibleDevices[] = $device;
                 }
             }
             $summary = [
@@ -51,7 +53,7 @@ final class IncidentMailDeviceCheck
             $credentials = $db->all('credential', [], 10000);
             // Die vorhandene Rack-Konfiguration kann auch sämtliche bekannten
             // Geräte in einem Lauf planen, unabhängig von ihrer Rack-Position.
-            $settings = rackEditableConfig(1, $devices, $credentials);
+            $settings = rackEditableConfig(1, $eligibleDevices, $credentials);
             [$defaults, $plans, $retries] = rackExecutionPlans($db, $devices, $settings, false);
             if (count($plans) !== $eligible) {
                 throw new RuntimeException('Nicht alle bekannten, freigegebenen Geräte konnten für den Check eingeplant werden.');

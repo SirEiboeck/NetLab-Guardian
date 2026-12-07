@@ -14,7 +14,7 @@ $bodyClass = (string) ($bodyClass ?? '');
     <title><?= h($pageTitle) ?> · NetLab Guardian</title>
     <link rel="stylesheet" href="style.css?v=20261205-endpoints-1">
     <script src="assets/js/interface.js?v=20261124-navigation-2" defer></script>
-    <script src="assets/js/scan-queue.js?v=20261205-endpoints-1" defer></script>
+    <script src="assets/js/scan-queue.js?v=security-1" defer></script>
 </head>
 <body class="<?= h($bodyClass) ?>">
 <div class="app-shell">

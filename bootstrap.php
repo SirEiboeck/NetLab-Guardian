@@ -26,6 +26,28 @@ function netlabStartupFailure(string $message, ?Throwable $cause = null): never
     exit;
 }
 
+require_once __DIR__ . '/app/Support/Security.php';
+if (PHP_SAPI !== 'cli') {
+    ini_set('display_errors', '0');
+    ini_set('log_errors', '1');
+    set_exception_handler(static function (Throwable $error): void {
+        error_log('[NetLab Guardian] Unerwarteter Fehler: ' . get_class($error) . ' in ' . basename($error->getFile()) . ':' . $error->getLine());
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: text/plain; charset=utf-8');
+            header('Cache-Control: no-store, private');
+        }
+        echo 'Interner Fehler. Bitte später erneut versuchen.';
+    });
+    if (netlabSecurityPolicy()['require_https'] && !netlabIsHttps()) {
+        http_response_code(403);
+        header('Cache-Control: no-store');
+        exit('HTTPS ist erforderlich. Bitte die sichere Webadresse öffnen.');
+    }
+    if (netlabIsHttps()) header('Strict-Transport-Security: max-age=31536000');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+}
+
 $requiredFiles = [
     'db_internal_api.php',
     'app/Support/ProjectPaths.php',
@@ -77,11 +99,15 @@ if (PHP_SAPI !== 'cli') {
     header('X-Frame-Options: DENY');
     header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; script-src 'self'; object-src 'none'");
     header('Cache-Control: no-store, private');
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    ini_set('session.use_trans_sid', '0');
+    ini_set('session.gc_maxlifetime', '1800');
     session_name('netlab_session');
     session_set_cookie_params([
         'lifetime' => 0,
         'path' => '/',
-        'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
+        'secure' => netlabIsHttps(),
         'httponly' => true,
         'samesite' => 'Strict',
     ]);
@@ -91,3 +117,14 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/app/Support/helpers.php';
+
+if (PHP_SAPI !== 'cli' && isset($_SESSION['user'])) {
+    $account = is_string($_SESSION['user']) ? $db->siteUser($_SESSION['user']) : null;
+    $now = time();
+    if (!netlabSessionValid($_SESSION, $account, $now)) {
+        $_SESSION = [];
+        session_regenerate_id(true);
+    } elseif (!netlabBackgroundRequest()) {
+        $_SESSION['last_activity'] = $now;
+    }
+}

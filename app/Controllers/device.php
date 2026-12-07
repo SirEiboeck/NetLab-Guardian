@@ -43,6 +43,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($ip !== '' && !filter_var($ip, FILTER_VALIDATE_IP)) {
                     throw new RuntimeException('Ungültige Management-IP-Adresse.');
                 }
+                if ($ip !== '') netlabRequireAllowedIp($ip);
                 foreach (['model', 'serial_number', 'firmware'] as $field) {
                     if (strlen($text($field)) > 120) {
                         throw new RuntimeException('Ein Gerätefeld ist zu lang (maximal 120 Zeichen).');
@@ -156,11 +157,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             default:
                 throw new RuntimeException('Unbekannte Aktion.');
         }
+    } catch (PDOException $exception) {
+        error_log('[NetLab Guardian] Gerät/Incident speichern: ' . $exception->getCode());
+        $error = 'Speichern fehlgeschlagen. Bitte eindeutige Seriennummer und Berechtigungen prüfen.';
     } catch (RuntimeException $exception) {
         $error = $exception->getMessage();
-    } catch (PDOException $exception) {
-        error_log('[NetLab Guardian] Gerät/Incident speichern: ' . $exception->getMessage());
-        $error = 'Speichern fehlgeschlagen. Bitte eindeutige Seriennummer und Berechtigungen prüfen.';
     }
     if ($action === 'save_device') {
         $edit = array_merge($edit, $_POST);

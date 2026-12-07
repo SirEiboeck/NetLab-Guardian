@@ -171,7 +171,7 @@ final class IncidentMailHtml
             . '<div style="margin-top:6px;color:#a9bdc8;font-size:12px;">'
             . $ok . ' OK · ' . $errors . ' mit Fehlern · ' . $unreachable . ' nicht erreichbar · '
             . $auth . ' Anmeldung fehlgeschlagen'
-            . ($missing > 0 ? ' · ' . $excluded . ' gesperrt · ' . $invalid . ' ohne gültige IP' : '')
+            . ($missing > 0 ? ' · ' . $excluded . ' gesperrt · ' . $invalid . ' ohne gültige/freigegebene IP' : '')
             . '</div></td></tr></table></td></tr>';
     }
 

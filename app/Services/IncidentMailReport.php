@@ -101,7 +101,7 @@ final class IncidentMailReport
                 . (int) ($statuses['unreachable'] ?? 0) . ' nicht erreichbar, '
                 . (int) ($statuses['authentication_failed'] ?? 0) . ' Anmeldung fehlgeschlagen';
             $lines[] = 'Nicht abgefragt: ' . (int) ($check['excluded'] ?? 0)
-                . ' gesperrt, ' . (int) ($check['invalid_ip'] ?? 0) . ' ohne gültige IP';
+                . ' gesperrt, ' . (int) ($check['invalid_ip'] ?? 0) . ' ohne gültige/freigegebene IP';
         }
         $lines[] = '';
 

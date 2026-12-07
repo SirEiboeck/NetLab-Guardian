@@ -122,9 +122,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ];
         }
     } catch (Throwable $error) {
+        $safeMessage = $error instanceof JsonException ? 'Ungültige JSON-Konfiguration: ' . $error->getMessage()
+            : (($error instanceof RuntimeException || $error instanceof InvalidArgumentException) && !$error instanceof PDOException
+                ? $error->getMessage() : 'Der Prüfauftrag konnte nicht verarbeitet werden.');
+        if ($error instanceof PDOException || !($error instanceof RuntimeException || $error instanceof InvalidArgumentException || $error instanceof JsonException)) {
+            error_log('[NetLab Guardian] Prüfauftrag: ' . get_class($error));
+        }
         $_SESSION['rack_check_notice'] = [
-            'rack' => $rack, 'success' => false, 'message' => $error instanceof JsonException
-                ? 'Ungültige JSON-Konfiguration: ' . $error->getMessage() : $error->getMessage(),
+            'rack' => $rack, 'success' => false, 'message' => $safeMessage,
             'failures' => [], 'registered' => [], 'registered_count' => 0,
         ];
     }

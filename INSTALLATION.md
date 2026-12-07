@@ -164,3 +164,7 @@ Running-Config-Dump in einen Support-Chat kopieren.
 ## Upgrade auf IP-/Port-Endpunkte
 
 Vor dem Entpacken laufende Scans abschließen oder abbrechen und `storage/inventory.sqlite` sichern. Die vorhandene Datenbank nicht durch eine leere ersetzen. Nach dem Entpacken `sudo bash install.sh` ausführen. Die Migration ergänzt `device.management_port` mit Standardwert 23. Der Worker wird durch den Installer aktualisiert. Die neue JSON-Liste und Beispiele stehen im README und in `python_scripts/example_json.json`.
+
+## Sicherheitsupdate
+
+Siehe [SECURITY_UPDATE.md](SECURITY_UPDATE.md) für Login-Drosselung, Sessions, die freigegebenen Management-Netze, HTTPS-Konfiguration und Hinweise zum Update. Telnet und Gerätepasswörter bleiben unverändert.

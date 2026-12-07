@@ -148,6 +148,7 @@ function rackDiscoveryTargets(mixed $discover): array
                 }
             }
             if (!$ignored) {
+                netlabRequireAllowedIp(long2ip($ip));
                 $targets[long2ip($ip)] = true;
                 if (count($targets) > 2048) {
                     throw new RuntimeException('Der IP-Scan darf insgesamt höchstens 2048 Adressen umfassen.');
@@ -327,6 +328,7 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
             throw new RuntimeException('Prüfziel gehört bereits zu einem anderen Rack: ' . $key);
         }
         if ((int) ($known[$key]['check_excluded'] ?? 0) === 1) continue;
+        netlabRequireAllowedIp(rackEndpointParts($key)[0]);
         $targetOptions[$key] = $options;
         if (!isset($knownGlobally[$key])) $scanOnlyIps[$key] = true;
     }
@@ -340,6 +342,11 @@ function rackExecutionPlans(DBInternalAPI $db, array $rackDevices, array $settin
         if (!isset($knownGlobally[$key])) $scanOnlyIps[$key] = true;
     }
 
+    // Queue-Payload wird erst später serialisiert. Bereits hier die maximale
+    // Anzahl der Plan-Kombinationen begrenzen, bevor große Arrays entstehen.
+    if (count($targetOptions) > 2048 || count($targetOptions) * count($effectiveCredentials) > 50000) {
+        throw new RuntimeException('Zu viele Kombinationen aus Prüfziel und Credential. Bitte den Auftrag aufteilen.');
+    }
     $primary = [];
     $retries = [];
     $skipped = 0;

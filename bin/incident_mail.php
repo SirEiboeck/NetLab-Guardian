@@ -116,7 +116,7 @@ try {
         // dann den aktualisierten Datenbankstand für die Mail verwenden.
         echo "[Incident-Mail] Starte Gerätecheck aller bekannten, freigegebenen Geräte ...\n";
         $precheck = IncidentMailDeviceCheck::run($db, $now, $mode === '--scheduled');
-        printf("[Incident-Mail] Gerätecheck abgeschlossen: %d/%d abgefragt, %d ausgeschlossen, %d ohne gültige IP.\n",
+        printf("[Incident-Mail] Gerätecheck abgeschlossen: %d/%d abgefragt, %d ausgeschlossen, %d ohne gültige/freigegebene IP.\n",
             $precheck['attempted'], $precheck['total'], $precheck['excluded'], $precheck['invalid_ip']);
     } else {
         echo "[Incident-Mail] Testversand aus dem gespeicherten Datenbankstand (ohne Gerätecheck).\n";

@@ -34,9 +34,9 @@
                     </div>
                     <label><?= $editing ? 'Neues Passwort (leer lassen = unverändert)' : 'Passwort *' ?>
                         <input name="password" type="password" autocomplete="new-password"
-                            minlength="8" maxlength="1024" <?= $editing ? '' : 'required' ?>>
+                            minlength="8" maxlength="72" <?= $editing ? '' : 'required' ?>>
                     </label>
-                    <p class="subtle">Mindestens 8 Zeichen. Passwörter werden nur als sicherer Hash gespeichert.
+                    <p class="subtle">8–72 Byte (Umlaute benötigen mehrere Byte). Passwörter werden nur als sicherer Hash gespeichert.
                         <?= $editing ? 'Der Benutzername ist nach dem Anlegen nicht änderbar.' : '' ?></p>
                     <div class="dialog-actions">
                         <a href="site_users.php" class="button outline">Abbrechen</a>
