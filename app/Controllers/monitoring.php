@@ -12,8 +12,8 @@ $incidents = $db->incidentOverview($incidentFilter, 200);
 $issues = $db->openIssues();
 
 foreach ($devices as &$device) {
-    [$device['rack'], $device['unit']] = rackScanPosition($device['rack_position']);
-    $device = array_merge($device, deviceAssessment($device, $issues));
+    $device['rack'] = rackNumber($device['rack_position']);
+    $device = array_merge($device, deviceAssessment($device, $issues, true));
 }
 unset($device);
 $deviceById = array_column($devices, null, 'id');
@@ -42,9 +42,9 @@ $visible = array_values(array_filter($devices, static function (array $d) use ($
         $d['device_type'],
         $d['model'],
         $d['serial_number'],
-        $d['rack_position'],
+        rackDisplayName($d['rack_position']),
         statusLabel($d['status']),
     ])), strtolower($query));
 }));
-usort($visible, static fn(array $a, array $b): int => (($b['rack'] ?? 0) <=> ($a['rack'] ?? 0)) ?: (($b['unit'] ?? 0) <=> ($a['unit'] ?? 0)));
+usort($visible, static fn(array $a, array $b): int => (($b['rack'] ?? 0) <=> ($a['rack'] ?? 0)) ?: rackCompareDevices($a, $b));
 

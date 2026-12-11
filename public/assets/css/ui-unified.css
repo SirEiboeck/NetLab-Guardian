@@ -92,7 +92,7 @@ body, .login-page { background: var(--ui-bg); color: var(--ui-text); }
 .rack-gallery .rack-reset-button { width: 100%; }
 .rack-gallery .rack-check-notice { margin: 0 12px 12px; padding: 10px; font-size: 12px; }
 .rack-gallery .rack-check-errors { padding-left: 14px; max-height: 170px; overflow: auto; }
-.rack-gallery .rack-frame { min-width: 0; width: auto; margin: 0 12px 12px; padding: 9px 11px 7px 24px; background: #111b22; border: 1px solid #344652; border-radius: 5px; box-shadow: none; }
+.rack-gallery .rack-frame { min-width: 0; width: auto; margin: 0 12px 12px; padding: 9px 11px 7px 11px; background: #111b22; border: 1px solid #344652; border-radius: 5px; box-shadow: none; }
 .rack-gallery .rack-frame::before, .rack-gallery .rack-frame::after { top: 8px; bottom: 8px; background: #304652; width: 2px; }
 .rack-gallery .rack-frame .device, .rack-gallery .rack-frame .empty-unit { height: 28px; min-height: 28px; margin: 0 0 3px; border-radius: 3px; box-sizing: border-box; }
 .rack-gallery .rack-frame .device { padding: 0 6px; gap: 5px; background: #263643; border: 1px solid #4c6070; transform: none; box-shadow: none; }
@@ -179,7 +179,7 @@ body, .login-page { background: var(--ui-bg); color: var(--ui-text); }
 .detail-workspace .editable-device-table textarea { display: block; width: 100%; min-width: 0; margin: 0; padding: 8px 10px; font-size: 13px; }
 .detail-workspace .editable-device-table textarea { resize: vertical; }
 .detail-workspace .editable-device-table td { width: 72%; }
-.detail-workspace .device-position-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.detail-workspace .device-position-fields { display: grid; grid-template-columns: 1fr; gap: 9px; }
 .detail-workspace .device-editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px; padding: 15px 18px; border-top: 1px solid var(--ui-border); }
 .detail-workspace .device-incident-actions { min-width: 160px; }
 .detail-workspace .device-incident-actions form { display: inline-flex; margin: 0 5px 0 0; }

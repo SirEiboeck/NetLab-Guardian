@@ -1,8 +1,7 @@
 <?php require __DIR__ . '/../layout/top.php'; ?>
 <?php
-[$oldRack, $oldUnit] = rackScanPosition($edit['rack_position'] ?? null);
+$oldRack = rackNumber($edit['rack_position'] ?? null);
 $rackSelected = array_key_exists('rack', $edit) ? (string) $edit['rack'] : (string) ($oldRack ?? '');
-$unitSelected = array_key_exists('unit', $edit) ? (string) $edit['unit'] : (string) ($oldUnit ?? '');
 $editing = !$archived && ($isNew || ($error !== '' && (string) ($_POST['action'] ?? '') === 'save_device') || (string) ($_GET['edit'] ?? '') === '1');
 $values = [
     'Hostname' => ['hostname', 80],
@@ -21,6 +20,7 @@ $values = [
             <h1><?= $isNew ? 'Gerät hinzufügen' : h($device['hostname'] ?: 'Gerät ' . $id) ?></h1>
         </div>
         <div class="device-title-actions">
+            <?php if (!$isNew): ?><a class="button outline" href="export_devices.php?id=<?= (int) $id ?>">CSV exportieren</a><?php endif; ?>
             <?php if (!$isNew): ?>
                 <span class="pill <?= pillClass($status) ?>"><?= h(statusLabel($status)) ?></span>
                 <?php if ($assessment['hardware_problem'] && $status !== 'warning'): ?><span class="pill amber-pill">Hardwareproblem</span><?php endif; ?>
@@ -116,15 +116,12 @@ $values = [
                         <?php endif; ?>
                     </td></tr>
                 <?php endif; ?>
-                <tr><th scope="row">Rack / HE</th><td>
-                    <div class="attribute-content" title="<?= h((string) ($edit['rack_position'] ?? '')) ?>">
-                        <span class="device-read-value"><?= h(($edit['rack_position'] ?? '') ?: '—') ?></span>
+                <tr><th scope="row">Rack</th><td>
+                    <div class="attribute-content" title="<?= h(rackDisplayName($edit['rack_position'] ?? null)) ?>">
+                        <span class="device-read-value"><?= h(rackDisplayName($edit['rack_position'] ?? null) ?: '—') ?></span>
                         <?php if (!$archived && isAdmin()): ?><span class="device-editor device-position-fields">
                             <label><span class="visually-hidden">Rack</span><select name="rack" aria-label="Rack" <?= !$editing ? 'disabled' : '' ?>><option value="">Kein Rack</option>
                                 <?php foreach ([1, 2, 3] as $rack): ?><option value="<?= $rack ?>" <?= $rackSelected === (string) $rack ? 'selected' : '' ?>>Rack <?= $rack ?></option><?php endforeach; ?>
-                            </select></label>
-                            <label><span class="visually-hidden">Höheneinheit</span><select name="unit" aria-label="Höheneinheit" <?= !$editing ? 'disabled' : '' ?>><option value="">Ohne HE</option>
-                                <?php for ($unit = 1; $unit <= 30; $unit++): ?><option value="<?= $unit ?>" <?= $unitSelected === (string) $unit ? 'selected' : '' ?>>HE <?= $unit ?></option><?php endfor; ?>
                             </select></label>
                         </span><?php endif; ?>
                     </div>

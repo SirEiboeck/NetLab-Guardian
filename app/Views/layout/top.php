@@ -12,8 +12,9 @@ $bodyClass = (string) ($bodyClass ?? '');
     <meta name="theme-color" content="#101820">
     <meta name="description" content="NetLab Guardian – Inventar, Netzwerkchecks und Incidents">
     <title><?= h($pageTitle) ?> · NetLab Guardian</title>
-    <link rel="stylesheet" href="style.css?v=20261205-endpoints-1">
+    <link rel="stylesheet" href="style.css?v=20261211-inventory-1">
     <script src="assets/js/interface.js?v=20261124-navigation-2" defer></script>
+    <script src="assets/js/inventory-racks.js?v=20261211-1" defer></script>
     <script src="assets/js/scan-queue.js?v=security-1" defer></script>
 </head>
 <body class="<?= h($bodyClass) ?>">

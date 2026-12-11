@@ -6,17 +6,19 @@
             <a class="incident-filter <?= $filter === 'issues' ? 'active' : '' ?>" href="index.php?filter=issues#racks">Mit Problemen <span><?= count($problemRacks) ?></span></a>
         </nav>
     </div>
+    <fieldset class="rack-highlight-filters" data-rack-highlight>
+        <legend>Geräte nach Befund einfärben</legend>
+        <div class="rack-highlight-options">
+            <?php foreach (['hardware' => 'Hardwareprobleme', 'unreachable' => 'Nicht erreichbar', 'credentials' => 'Login / Enable', 'critical' => 'Prüfung / Systemproblem', 'unknown' => 'Nicht ausreichend geprüft', 'checked' => 'Ohne bekannte Befunde'] as $value => $label): ?>
+                <label><input type="checkbox" value="<?= h($value) ?>"><span class="rack-filter-swatch rack-tone-<?= h($value) ?>" aria-hidden="true"></span><?= h($label) ?></label>
+            <?php endforeach; ?>
+            <button type="button" class="button outline" data-rack-highlight-reset>Alle Statusfarben</button>
+        </div>
+        <p class="panel-footnote">Mehrfachauswahl möglich. Nicht passende Geräte bleiben neutral. Ohne Auswahl gelten die normalen Statusfarben.</p>
+    </fieldset>
     <?php
     $displayRacks = $filter === 'issues' ? array_keys($problemRacks) : [3, 2, 1];
     rsort($displayRacks);
-    // Die sichtbare Höhe ist bei allen Racks gleich. Mindestens 10 HE,
-    // bei belegter höherer Position wächst die gesamte Rack-Gruppe bis maximal 30 HE.
-    $rackDisplayUnits = 10;
-    foreach ($devices as $device) {
-        if (in_array($device['rack'], $displayRacks, true) && $device['unit'] !== null) {
-            $rackDisplayUnits = max($rackDisplayUnits, min(30, (int) $device['unit']));
-        }
-    }
     ?>
     <?php if ($displayRacks): ?>
         <div class="rack-gallery" aria-label="Rack-Belegung">

@@ -4,7 +4,7 @@ NetLab Guardian ist eine Webanwendung zur Überprüfung der Einsatzbereitschaft 
 
 ## Funktionen
 
-- Geräteinventar mit Rack-Zuordnung, Höheneinheiten (HE), IP-Adresse und Management-Port
+- Geräteinventar mit Rack-Zuordnung, IP-Adresse und Management-Port
 - Einzelgeräteprüfungen, Rack-Checks und automatische Erkennung neuer Geräte per IP-Scan
 - CLI-Prüfung mit gespeicherten Login-Kombinationen und separaten Enable-Secrets
 - Erkennung von Modell, Geräteklasse, Seriennummer, Hostname, Betriebssystem, Firmware, System-Image, Laufzeit und verfügbaren Lizenzinformationen
@@ -41,7 +41,7 @@ Unter **Zugangsdaten** werden Login-Paare und Enable-Secrets unabhängig voneina
 - **IP-Scan + Prüfen:** zusätzlich die konfigurierten Adressbereiche nach erreichbaren Geräteports durchsuchen.
 - **Einzelgeräteprüfung (↻):** ein bestimmtes Gerät erneut prüfen.
 
-Neu entdeckte Endpunkte werden nach erfolgreichem TCP-Porttest sofort inventarisiert und beim nächsten Statusabruf (ca. 2,5 Sekunden) angezeigt. Name und HE sind zunächst vorläufig. Bereits registrierte Geräte bleiben auch bei einem Scan-Abbruch erhalten. Ein offener Port ist noch kein Beleg für einen erfolgreichen CLI-Zugang.
+Neu entdeckte Endpunkte werden nach erfolgreichem TCP-Porttest sofort inventarisiert und beim nächsten Statusabruf (ca. 2,5 Sekunden) angezeigt. Der Name ist zunächst vorläufig; eine physische Höheneinheit wird nicht ermittelt. Bereits registrierte Geräte bleiben auch bei einem Scan-Abbruch erhalten. Ein offener Port ist noch kein Beleg für einen erfolgreichen CLI-Zugang.
 
 ### Scan-Konfiguration und GNS3
 
@@ -90,7 +90,7 @@ Ein grüner Status bedeutet lediglich, dass die ausgeführten Checks keinen Befu
 
 Gerätedaten stammen aus `show version`, `show inventory`, gezielten CLI-Fallbacks und dem bestätigten EXEC-Prompt. Fehlende oder unbelegte Angaben bleiben unbekannt. Die Geräteklasse wird anhand der Hardware bzw. Modellfamilie bestimmt, nicht anhand des Hostnamens (z. B. IOSv als Router, IOSvL2 als Switch). Ein bestätigter CLI-Hostname überschreibt einen manuell vergebenen Inventarnamen. Das aktive System-Image wird nicht aus einer BOOT-Variable abgeleitet. Feste IOS-Feature-Sets werden getrennt von Lizenzdaten erfasst.
 
-Die Seriennummer ist die Geräteidentität, sofern sie gültig und eindeutig ist. Wird am gleichen Endpunkt eine andere gültige Seriennummer erkannt, wird das bisherige Gerät archiviert und das neue mit bisheriger Adresse, Port und HE angelegt. Alte Befunde, Notizen und Zugangsdaten-Zuordnungen werden nicht übernommen. Ein bekanntes archiviertes Gerät kann beim Wiedereinbau reaktiviert werden. Doppelte aktive Seriennummern erzeugen einen Identitätskonflikt; leere Angaben und Platzhalter lösen keinen Austausch aus.
+Die Seriennummer ist die Geräteidentität, sofern sie gültig und eindeutig ist. Wird am gleichen Endpunkt eine andere gültige Seriennummer erkannt, wird das bisherige Gerät archiviert und das neue mit bisheriger Adresse, Port und Rack angelegt. Alte Befunde, Notizen und Zugangsdaten-Zuordnungen werden nicht übernommen. Ein bekanntes archiviertes Gerät kann beim Wiedereinbau reaktiviert werden. Doppelte aktive Seriennummern erzeugen einen Identitätskonflikt; leere Angaben und Platzhalter lösen keinen Austausch aus.
 
 Für GNS3 existiert kein separater Testmodus. Bei identischen virtuellen Seriennummern isolierte Testdatenbanken verwenden oder eindeutige Testwerte in Offline-Fixtures simulieren.
 

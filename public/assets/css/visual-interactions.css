@@ -46,7 +46,7 @@
 /* .device-form ist ein Elternelement der Tabelle (kein direktes Tabellenelement). */
 .detail-workspace .device-form.is-editing .device-read-value { visibility: hidden; }
 .detail-workspace .device-form.is-editing .device-editor { display: block; }
-.detail-workspace .device-form.is-editing .device-editor.device-position-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.detail-workspace .device-form.is-editing .device-editor.device-position-fields { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .detail-workspace .editable-device-table .device-editor input,
 .detail-workspace .editable-device-table .device-editor select,
 .detail-workspace .editable-device-table .device-editor textarea {

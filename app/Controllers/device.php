@@ -53,19 +53,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('Notizen dürfen maximal 4000 Zeichen enthalten.');
                 }
                 $rackRaw = $text('rack');
-                $unitRaw = $text('unit');
                 $rack = $rackRaw === '' ? 0 : positiveId($rackRaw);
-                $unit = $unitRaw === '' ? 0 : positiveId($unitRaw);
-                if (($rackRaw !== '' && ($rack < 1 || $rack > 3)) ||
-                    ($unitRaw !== '' && ($unit < 1 || $unit > 30)) ||
-                    ($rack === 0 && $unit !== 0)) {
-                    throw new RuntimeException('Rack muss 1–3 und HE 1–30 sein; für eine HE ist ein Rack erforderlich.');
+                if ($rackRaw !== '' && ($rack < 1 || $rack > 3)) {
+                    throw new RuntimeException('Rack muss 1–3 sein.');
                 }
                 $exclusion = $text('check_excluded');
                 if (!in_array($exclusion, ['0', '1'], true)) {
                     throw new RuntimeException('Ungültiger Check-Status.');
                 }
-                $position = $rack === 0 ? null : ($unit === 0 ? "Rack $rack / Ohne HE" : "Rack $rack / HE $unit");
+                $position = $rack === 0 ? null : "Rack $rack";
                 $input = [
                     'hostname' => $hostname,
                     'device_type' => $type,
@@ -86,10 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if ($ip !== '' && (string) $existing['management_ip'] === $ip && (int) $existing['management_port'] === $port) {
                             throw new RuntimeException('Diese Kombination aus Management-IP und Port ist bereits vergeben.');
                         }
-                        if ($rack !== 0 && $unit !== 0 && rackScanPosition($existing['rack_position'])[0] === $rack &&
-                            rackScanPosition($existing['rack_position'])[1] === $unit) {
-                            throw new RuntimeException('Diese Rack-Position ist bereits belegt.');
-                        }
+
                     }
                     if ($isNew) {
                         $id = (int) $db->insert('device', $input);

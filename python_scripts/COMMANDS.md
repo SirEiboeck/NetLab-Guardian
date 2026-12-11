@@ -121,11 +121,28 @@ Timeout bleibt im Protokoll; nur wenn die ganze Basisprüfkette scheitert,
 entsteht ein Ausführungs-Incident. Ohne auswertbaren Neustartgrund wird ein
 alter Neustartbefund nicht automatisch aufgelöst.
 
-`get_device_feature_set()` erkennt feste Feature-Sets aus der bereits
-vorhandenen System-Image-Zeile bei Cisco 2801/2800nm. Sie werden getrennt von
-Lizenzdaten als `software_feature_set` gespeichert. Für erkannte feste Images
-mit IOS 12.4 vor 12.4(15) entfällt die moderne Lizenzabfrage. Ein Image-Name
-ist kein Nachweis einer Lizenzberechtigung oder Gültigkeit.
+`get_device_feature_set()` erkennt feste Feature-Sets aus der System-Image-Zeile
+oder dem laufenden IOS-Banner (`show version | include image`, `show version |
+include Software`, `show version | include Cisco IOS`). Cisco 2801 und 2811
+verwenden u. a. `c2801-*` bzw. `c2800nm-*`; Cisco 2901/K9 verwendet `c2900-*`,
+Catalyst 2960-X `c2960x-*`. Universal-Images werden als solche angezeigt;
+beim bestätigten Catalyst-PID `WS-C2960X-...-L/-LL` wird zusätzlich das laut Cisco
+hardwaregebundene Feature-Set LAN Base/LAN Lite angezeigt. Lizenzart, Status
+und Gültigkeit werden nicht aus dem Modell oder Image geraten.
+
+Für erkannte feste 2800er-Images mit IOS 12.4 vor 12.4(15) entfällt die moderne
+Lizenzabfrage. Der technische Befund wird aus dem laufenden Image und der Firmware ermittelt, nicht als Nachweis einer gültigen Lizenz. Bei neueren 2800er-Images wird `show license feature` ausgewertet. Für ISR G2 und Catalyst werden `show license`, `show license
+summary`, `show license detail`, `show license all`, die Right-to-Use-Varianten
+und die Versions-Fallbacks ausgewertet. Aktive Pakete werden aus den Antworten
+paketweise zusammengeführt; `Next reboot` und `Not in Use` werden nicht als
+aktive Lizenz übernommen. Die vier vorhandenen Lizenzfelder enthalten bei
+mehreren Paketen Werte in derselben Reihenfolge, getrennt durch ` | `;
+`—` bezeichnet ein nicht ermitteltes Feld. Die vorhandene Grenze von 120 Zeichen
+pro Feld bleibt bestehen. Kein neues DB-Schema ist erforderlich.
+
+Cisco-Referenzen: [ISR Software Activation](https://www.cisco.com/c/en/us/td/docs/routers/access/sw_activation/SA_on_ISR.html),
+[Catalyst 2960-X FAQ](https://www.cisco.com/c/en/us/products/collateral/switches/catalyst-2960-x-series-switches/qa_c67-728348.html),
+[Catalyst 2960-X Licensing](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst2960x/software/15_2_7_e/configuration_guide/b_1527e_consolidated_2960x_cg/dna_sa-licensing_2k_1527e.html).
 
 ## Zeitgrenzen und sichere Auswertung
 

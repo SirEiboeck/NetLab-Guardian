@@ -670,7 +670,8 @@ class NetworkDevice:
                 "issues": [_issue(
                     "_transport", "unverified_telnet_session",
                     "Unbekannter Telnet-Anmeldedialog",
-                    "Ein Login-/EXEC-Prompt wurde nicht erkannt. Weitere gespeicherte Anmeldungen wurden versucht.",
+                    "Ein Login-/EXEC-Prompt wurde nicht erkannt. Weitere gespeicherte Anmeldungen wurden versucht. "
+                    "Eine bereits bestehende aktive Telnet Verbindung kann das Login verhindern. ",
                 )],
                 "evaluated_commands": [],
                 "authenticated": False,
@@ -687,8 +688,7 @@ class NetworkDevice:
                     "_transport", "telnet_no_response",
                     "Kein bestätigter Geräte-Prompt (möglicherweise VTY belegt)",
                     "Der Verbindungsaufbau bzw. Anmelde-Banner lief ins Zeitlimit. "
-                    "Das beweist weder falsche Credentials noch eine belegte VTY-Line. "
-                    "Bei Cisco show users / show line und parallele PuTTY-Sitzungen prüfen.",
+                    "Das beweist weder falsche Credentials noch eine belegte VTY-Line. ",
                 )],
                 "evaluated_commands": [],
                 "authenticated": False,

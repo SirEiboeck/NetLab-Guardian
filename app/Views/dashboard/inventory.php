@@ -11,6 +11,7 @@
                 <?php endforeach; ?>
             </select>
             <button type="submit" class="button outline">Suchen</button>
+            <a class="button outline" href="export_devices.php" title="Alle aktiven Geräte, unabhängig von Suchfiltern">Alle Geräte als CSV</a>
             <?php if ($query !== '' || $deviceStatusFilter !== 'all'): ?><a class="text-button" href="details.php#inventory">Zurücksetzen</a><?php endif; ?>
         </form>
     </div>
@@ -22,17 +23,25 @@
     $inventoryReturnUrl = 'details.php' . ($inventoryParams ? '?' . http_build_query($inventoryParams) : '') . '#inventory';
     ?>
     <div class="table-scroll data-table-wrap">
-        <table class="data-table inventory-table">
-            <thead><tr><th scope="col">Hostname</th><th scope="col">Typ / Modell</th><th scope="col">Management-IP</th><th scope="col">Rack / HE</th><th scope="col">Status</th><th scope="col">Letzter Check</th><th scope="col"><span class="visually-hidden">Aktion</span></th></tr></thead>
+        <table class="data-table inventory-table" data-inventory-sort>
+            <thead><tr>
+                <?php foreach (['Hostname', 'Typ / Modell', 'Management-IP', 'Rack', 'Status', 'Letzter Check'] as $column): ?>
+                    <th scope="col" aria-sort="none"><button type="button" class="inventory-sort-button"><?= h($column) ?> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <?php endforeach; ?>
+                <th scope="col"><span class="visually-hidden">Aktion</span></th>
+            </tr></thead>
             <tbody>
                 <?php foreach ($visible as $d): ?>
-                <tr>
-                    <td><a class="table-primary-link" href="<?= h(deviceLink((int) $d['id'], $inventoryReturnUrl)) ?>"><?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?></a><?= trim((string) $d['notes']) !== '' ? ' <span class="has-note-tag" title="Notiz vorhanden">Notiz</span>' : '' ?></td>
-                    <td><strong><?= h($d['device_type'] ?: 'Unbekannt') ?></strong><?php if (trim((string) ($d['model'] ?? '')) !== ''): ?><small class="inventory-model-detail"><?= h($d['model']) ?></small><?php endif; ?></td>
-                    <td class="mono-cell"><?= h(rackDeviceEndpoint($d) ?: '—') ?></td>
-                    <td><?= h($d['rack_position'] ?: 'Nicht zugeordnet') ?></td>
-                    <td><span class="pill <?= pillClass($d['status']) ?>"><?= h(statusLabel($d['status'])) ?></span> <?php if ($d['hardware_problem'] && $d['status'] !== 'warning'): ?><span class="pill amber-pill">Hardwareproblem</span><?php endif; ?> <span class="pill <?= $d['can_config'] ? 'green-pill' : 'neutral-pill' ?>"><?= $d['can_config'] ? 'Konfigurierbar (CLI)' : 'Konfigurierbarkeit nicht bestätigt' ?></span><?php if ((int) ($d['check_excluded'] ?? 0) === 1): ?> <span class="pill neutral-pill">Ausgeschlossen</span><?php endif; ?></td>
-                    <td class="date-cell"><?= h(rackIncidentDate($d['last_checked_at'])) ?></td>
+                <?php $packedIp = @inet_pton((string) ($d['management_ip'] ?? ''));
+                    $ipSort = $packedIp === false ? '' : sprintf('%02d', strlen($packedIp)) . bin2hex($packedIp) . sprintf('%05d', (int) ($d['management_port'] ?? 23));
+                    $rackSort = $d['rack'] === null ? '' : sprintf('%02d', $d['rack']); ?>
+                <tr data-sort-row>
+                    <td data-sort-value="<?= h((string) ($d['hostname'] ?: 'Gerät ' . $d['id'])) ?>"><a class="table-primary-link" href="<?= h(deviceLink((int) $d['id'], $inventoryReturnUrl)) ?>"><?= h($d['hostname'] ?: 'Gerät ' . $d['id']) ?></a><?= trim((string) $d['notes']) !== '' ? ' <span class="has-note-tag" title="Notiz vorhanden">Notiz</span>' : '' ?></td>
+                    <td data-sort-value="<?= h(trim(($d['device_type'] ?: 'Unbekannt') . ' ' . ($d['model'] ?? ''))) ?>"><strong><?= h($d['device_type'] ?: 'Unbekannt') ?></strong><?php if (trim((string) ($d['model'] ?? '')) !== ''): ?><small class="inventory-model-detail"><?= h($d['model']) ?></small><?php endif; ?></td>
+                    <td class="mono-cell" data-sort-value="<?= h($ipSort) ?>" data-sort-kind="lexical"><?= h(rackDeviceEndpoint($d) ?: '—') ?></td>
+                    <td data-sort-value="<?= h($rackSort) ?>" data-sort-kind="lexical"><?= h(rackDisplayName($d['rack_position']) ?: 'Nicht zugeordnet') ?></td>
+                    <td data-sort-value="<?= h(statusLabel($d['status'])) ?>"><span class="pill <?= pillClass($d['status']) ?>"><?= h(statusLabel($d['status'])) ?></span> <?php if ($d['hardware_problem'] && $d['status'] !== 'warning'): ?><span class="pill amber-pill">Hardwareproblem</span><?php endif; ?> <span class="pill <?= $d['can_config'] ? 'green-pill' : 'neutral-pill' ?>"><?= $d['can_config'] ? 'Konfigurierbar (CLI)' : 'Konfigurierbarkeit nicht bestätigt' ?></span><?php if ((int) ($d['check_excluded'] ?? 0) === 1): ?> <span class="pill neutral-pill">Ausgeschlossen</span><?php endif; ?></td>
+                    <td class="date-cell" data-sort-value="<?= h((string) ($d['last_checked_at'] ?? '')) ?>" data-sort-kind="lexical"><?= h(rackIncidentDate($d['last_checked_at'])) ?></td>
                     <td><a class="table-action" href="<?= h(deviceLink((int) $d['id'], $inventoryReturnUrl)) ?>">Ansehen</a></td>
                 </tr>
                 <?php endforeach; ?>

@@ -92,12 +92,25 @@ function rackAndUnit(?string $position): array
     }
     return [null, null];
 }
+/** Rack-only location; old HE values remain readable without asserting a physical position. */
+function rackNumber(?string $position): ?int
+{
+    if (preg_match('/^Rack ([1-3])(?: \/ (?:HE (?:[1-9]|[12][0-9]|30)|Ohne HE))?$/D', trim((string) $position), $match)) {
+        return (int) $match[1];
+    }
+    return null;
+}
+function rackDisplayName(?string $position): string
+{
+    $rack = rackNumber($position);
+    return $rack === null ? '' : "Rack $rack";
+}
 function rackLabel(int $rack): string
 {
     return '10.78.' . $rack . '.x';
 }
 /** Gerätezustand und bestätigter CLI-Zugang sind zwei getrennte Merkmale. */
-function deviceAssessment(array $device, array $openIssues): array
+function deviceAssessment(array $device, array $openIssues, bool $includeRackFlags = false): array
 {
     $log = json_decode((string) ($device['last_command_log'] ?? ''), true);
     $cli = false;
@@ -136,8 +149,15 @@ function deviceAssessment(array $device, array $openIssues): array
         $cli => 'checked',
         default => 'unknown',
     };
-    return ['status' => $status, 'can_config' => $cli && !$unreachable && !$credentials && !$other,
+    $assessment = ['status' => $status, 'can_config' => $cli && !$unreachable && !$credentials && !$other,
         'hardware_problem' => $hardware];
+    if ($includeRackFlags) {
+        $assessment['rack_flags'] = array_keys(array_filter([
+            'unreachable' => $unreachable, 'credentials' => $credentials, 'critical' => $other,
+            'hardware' => $hardware, 'unknown' => $status === 'unknown', 'checked' => $status === 'checked',
+        ]));
+    }
+    return $assessment;
 }
 function statusLabel(string $status): string
 {

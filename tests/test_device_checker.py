@@ -120,9 +120,10 @@ class CheckerTests(unittest.TestCase):
         fake = Legacy2801('no_login')
         result = run_commands(fake, self.device)
         self.assertEqual(result['metadata']['software_feature_set'], 'Advanced Enterprise Services')
-        self.assertNotIn('license_name', result['metadata'])
-        self.assertNotIn('license_validity', result['metadata'])
+        self.assertEqual(result['metadata']['license_type'], 'Klassisches IOS-Image (imagebasiert)')
+        self.assertEqual(result['metadata']['license_validity'], 'Nicht aus dem IOS-Image ermittelbar')
         self.assertNotIn('show license', fake.calls)
+        self.assertNotIn('show license feature', fake.calls)
 
     def test_timed_out_full_version_recovered_by_filtered_version(self):
         class SlowVersion(FakeConnection):

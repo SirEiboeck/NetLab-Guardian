@@ -22,3 +22,29 @@
 .rack-gallery .rack-frame .device-name { display: flex; align-items: baseline; gap: 7px; }
 .rack-gallery .rack-frame .device-hostname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rack-gallery .rack-device-ip { color: #b1bec8; font-weight: 400; font-size: 10px; white-space: nowrap; flex-shrink: 0; }
+
+/* Inventory sorting: buttons retain the existing header typography. */
+.inventory-sort-button { display: inline-flex; gap: 6px; align-items: center; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; white-space: nowrap; }
+.inventory-sort-button:hover, .inventory-sort-button:focus-visible { color: #e6f4fb; }
+.inventory-sort-button .sort-indicator { color: #8196a3; }
+.inventory-table th[aria-sort="ascending"] .sort-indicator, .inventory-table th[aria-sort="descending"] .sort-indicator { color: #83d0ef; }
+.rack-highlight-filters { border: 1px solid #344652; border-radius: 6px; padding: 8px 12px; margin: 0 0 12px; min-width: 0; }
+.rack-highlight-filters legend { padding: 0 5px; font-size: 13px; font-weight: 600; }
+.rack-highlight-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.rack-highlight-options label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.rack-highlight-options input { width: auto; margin: 0; accent-color: #83b9d1; }
+.rack-filter-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--rack-color); }
+.rack-tone-checked { --rack-color: #4b8b73; }
+.rack-tone-hardware { --rack-color: #c3a05d; }
+.rack-tone-credentials { --rack-color: #9b87cb; }
+.rack-tone-unreachable { --rack-color: #d76678; }
+.rack-tone-critical { --rack-color: #d08b54; }
+.rack-tone-unknown { --rack-color: #8299ab; }
+#racks.rack-highlight-active .rack-gallery [data-rack-flags] { background: #263643; border-color: #4c6070; }
+#racks.rack-highlight-active .rack-gallery .unpositioned-device[data-rack-flags] { border-width: 1px; border-style: solid; border-radius: 3px; padding: 3px; }
+#racks.highlight-checked .rack-gallery [data-rack-flags~="checked"] { background: #213c34; border-color: #4b8b73; }
+#racks.highlight-unknown .rack-gallery [data-rack-flags~="unknown"] { background: #344452; border-color: #8299ab; }
+#racks.highlight-hardware .rack-gallery [data-rack-flags~="hardware"] { background: #3b3627; border-color: #c3a05d; }
+#racks.highlight-critical .rack-gallery [data-rack-flags~="critical"] { background: #493328; border-color: #d08b54; }
+#racks.highlight-credentials .rack-gallery [data-rack-flags~="credentials"] { background: #393044; border-color: #9b87cb; }
+#racks.highlight-unreachable .rack-gallery [data-rack-flags~="unreachable"] { background: #462d34; border-color: #d76678; }

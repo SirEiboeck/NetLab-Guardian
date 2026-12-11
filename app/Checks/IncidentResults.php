@@ -190,15 +190,10 @@ function rackIncidentDate(?string $value): string
     }
 }
 
-/** Liefert auch für automatisch erfasste Rack-Geräte ohne HE die Rack-Nummer. */
+/** Kompatible Rückgabe für bestehende Aufrufer; keine physische HE mehr. */
 function rackScanPosition(?string $position): array
 {
-    [$rack, $unit] = rackAndUnit($position);
-    if ($rack !== null) return [$rack, $unit];
-    if (preg_match('/^Rack ([1-3]) \/ Ohne HE$/D', trim((string) $position), $match)) {
-        return [(int) $match[1], null];
-    }
-    return [null, null];
+    return [rackNumber($position), null];
 }
 
 /** Speichert ausschließlich plausible, erfolgreich gelesene Inventarfelder. */
@@ -237,6 +232,14 @@ function rackSaveDiscoveredMetadata(DBInternalAPI $db, int $id, array $device, m
             $updates[$key] = $value;
         }
     }
+    // Wenn die aktuelle Lizenzliste belegt ist, fehlende Details nicht mit
+    // alten Angaben zu möglicherweise anderen Paketen vermischen. Ohne neue
+    // Lizenzdaten bleibt der letzte bekannte Datensatz erhalten.
+    if (isset($updates['license_name'])) {
+        foreach (['license_type', 'license_state', 'license_validity'] as $field) {
+            if (!isset($updates[$field])) $updates[$field] = null;
+        }
+    }
     // Bei einem nachgewiesenen Image-Wechsel keine alte Feature-Set-Angabe behalten.
     if (isset($updates['software_image']) && $updates['software_image'] !== ($device['software_image'] ?? null)
         && !isset($updates['software_feature_set'])) $updates['software_feature_set'] = null;
@@ -255,8 +258,8 @@ function rackSaveDiscoveredMetadata(DBInternalAPI $db, int $id, array $device, m
 /**
  * Bereits nach bestätigtem TCP-Handshake eine IP sichtbar machen.
  * NICHT als erfolgreich authentifiziert markieren: die Netzadresse ist
- * vorläufig erkannt, Gerätetyp und HE müssen gegebenenfalls geprüft werden.
- * Die kurze Dateisperre schützt die HE-Zuteilung bei parallelen Kindprozessen.
+ * vorläufig erkannt, Gerätetyp muss gegebenenfalls geprüft werden.
+ * Die kurze Dateisperre verhindert doppelte Registrierung bei parallelen Kindprozessen.
  * @return bool true wenn ein neuer Inventareintrag entstanden ist
  */
 function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
@@ -278,20 +281,10 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
             throw new RuntimeException('Inventarsperre konnte nicht gesetzt werden.');
         }
         $devices = $db->all('device', ['removed_at' => null], 10000);
-        $occupied = [];
         foreach ($devices as $device) {
             if (rackDeviceEndpoint($device) === $ip) return false;
-            [$deviceRack, $unit] = rackScanPosition($device['rack_position'] ?? null);
-            if ($deviceRack === $rack && $unit !== null) $occupied[$unit] = true;
         }
-        $unit = null;
-        for ($candidate = 1; $candidate <= 30; ++$candidate) {
-            if (!isset($occupied[$candidate])) {
-                $unit = $candidate;
-                break;
-            }
-        }
-        $position = $unit === null ? "Rack $rack / Ohne HE" : "Rack $rack / HE $unit";
+        $position = "Rack $rack";
         $db->insert('device', [
             'hostname' => 'Scan-' . str_replace('.', '-', $ip),
             'device_type' => 'Unbekannt',
@@ -299,7 +292,7 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
             'management_port' => rackEndpointParts($ip)[1],
             'rack_position' => $position,
             'notes' => 'IP-Scan: TCP-Port erreichbar. Anmeldung/CLI noch nicht bestätigt; '
-                . 'Gerätetyp und ' . ($unit === null ? 'HE' : 'vorläufige HE') . ' bitte prüfen.',
+                . 'Gerätetyp bitte prüfen.',
         ]);
         return true;
     } finally {
@@ -316,7 +309,7 @@ function rackRegisterReachableIp(DBInternalAPI $db, string $ip, int $rack): bool
  * Der persistente Scan-Worker registriert bereits vorläufig direkt nach
  * positivem TCP-Handshake via rackRegisterReachableIp().
  * Bereits inventarisierte IPs werden weder verschoben noch doppelt angelegt.
- * Die HE ist mangels physischer Erkennung zunächst eine vorläufige Zuordnung.
+ * Es wird nur das Rack zugeordnet; eine physische Position ist nicht bekannt.
  */
 function saveRackCheckResults(
     DBInternalAPI $db,
@@ -329,15 +322,10 @@ function saveRackCheckResults(
     array $enableSecrets = []
 ): array {
     $devicesByIp = [];
-    $occupiedUnits = [];
     foreach ($knownDevices as $device) {
         $ip = trim((string) $device['management_ip']);
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
             $devicesByIp[rackDeviceEndpoint($device)] = $device;
-        }
-        [$deviceRack, $unit] = rackScanPosition($device['rack_position'] ?? null);
-        if ($deviceRack === $rack && $unit !== null) {
-            $occupiedUnits[$unit] = true;
         }
     }
 
@@ -400,16 +388,7 @@ function saveRackCheckResults(
                 continue;
             }
 
-            $unit = null;
-            for ($candidate = 1; $candidate <= 30; ++$candidate) {
-                if (!isset($occupiedUnits[$candidate])) {
-                    $unit = $candidate;
-                    $occupiedUnits[$candidate] = true;
-                    break;
-                }
-            }
-            $position = $unit === null ? "Rack $rack / Ohne HE" : "Rack $rack / HE $unit";
-            if ($unit === null) ++$withoutUnit;
+            $position = "Rack $rack";
             $hostname = 'Scan-' . str_replace('.', '-', $ip);
             $deviceId = (int) $db->insert('device', [
                 'hostname' => $hostname,
@@ -417,9 +396,7 @@ function saveRackCheckResults(
                 'management_ip' => rackEndpointParts($ip)[0],
                 'management_port' => rackEndpointParts($ip)[1],
                 'rack_position' => $position,
-                'notes' => $unit === null
-                    ? 'Automatisch per IP-Scan erkannt. Keine freie HE; Position und Gerätetyp bitte manuell zuweisen.'
-                    : 'Automatisch per IP-Scan erkannt. HE vorläufig zugeordnet; Position und Gerätetyp bitte prüfen.',
+                'notes' => 'Automatisch per IP-Scan erkannt. Gerätetyp bitte prüfen.',
             ]);
             $device = $db->get('device', $deviceId);
             $devicesByIp[$ip] = $device;
@@ -452,7 +429,7 @@ function saveRackCheckResults(
                 } elseif ($identity['changed']) {
                     $deviceId = $identity['id'];
                     $device = $db->get('device', $deviceId);
-                    $registered[] = ['id' => $deviceId, 'ip' => $ip, 'position' => $device['rack_position']];
+                    $registered[] = ['id' => $deviceId, 'ip' => $ip, 'position' => rackDisplayName($device['rack_position'])];
                 }
             }
             rackSaveDiscoveredMetadata($db, $deviceId, $device, $metadata, $passwords);
@@ -515,7 +492,7 @@ function saveRackCheckResults(
                     $deviceUpdates['last_authentication_method'] = $method;
                 }
                 if (str_starts_with((string) ($device['notes'] ?? ''), 'IP-Scan: TCP-Port erreichbar.')) {
-                    $deviceUpdates['notes'] = 'Per IP-Scan erkannt; CLI-Zugang bestätigt. Rack-/HE-Position bei Bedarf manuell bestätigen.';
+                    $deviceUpdates['notes'] = 'Per IP-Scan erkannt; CLI-Zugang bestätigt. Rack-Zuordnung bei Bedarf bestätigen.';
                 }
             }
             // Das Enable-Secret wird bewusst NICHT aus Login-Passwörtern geraten.

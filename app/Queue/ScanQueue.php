@@ -406,13 +406,13 @@ final class ScanQueue
                 INNER JOIN device AS d ON t.ip = CASE WHEN d.management_port=23 THEN d.management_ip
                     WHEN instr(d.management_ip, ':') > 0 THEN '[' || d.management_ip || ']:' || d.management_port
                     ELSE d.management_ip || ':' || d.management_port END
-                WHERE j.rack=? AND d.removed_at IS NULL AND d.rack_position LIKE ?
+                WHERE j.rack=? AND d.removed_at IS NULL AND (d.rack_position = ? OR d.rack_position LIKE ?)
                 AND (t.is_discovery=0 OR t.registered=1)
                 AND (j.state IN ('queued','running') OR j.id IN (
                     SELECT id FROM scan_job WHERE rack=? ORDER BY id DESC LIMIT 8))
                 ORDER BY CASE WHEN t.state IN ('queued','running') THEN 0 ELSE 1 END,
                     t.id DESC LIMIT 1000");
-            $rackTasksStmt->execute([$rack, 'Rack ' . $rack . ' /%', $rack]);
+            $rackTasksStmt->execute([$rack, 'Rack ' . $rack, 'Rack ' . $rack . ' /%', $rack]);
             $rackTasks = [];
             foreach ($rackTasksStmt->fetchAll() as $rackTask) {
                 $ip = (string) $rackTask['ip'];

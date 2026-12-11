@@ -14,6 +14,7 @@ $hardware = count(array_filter($devices, static fn($d) => $d['hardware_problem']
     <div class="dashboard-heading">
         <h1>Übersicht</h1>
         <div class="dashboard-heading-actions">
+            <a class="button outline" href="export_devices.php">Alle Geräte als CSV</a>
             <a class="button outline" href="details.php">Geräte &amp; Incidents</a>
             <?php if (isAdmin()): ?><a class="button light" href="device.php?back=index.php%23overview">+ Gerät hinzufügen</a><?php endif; ?>
         </div>
